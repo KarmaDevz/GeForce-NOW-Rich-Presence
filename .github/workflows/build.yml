@@ -58,7 +58,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libxcb-cursor0 libxcb-xinerama0 libxkbcommon-x11-0 xauth xvfb
+          sudo apt-get install -y \
+            libdbus-1-3 libegl1 libgl1 libx11-xcb1 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xfixes0 libxcb-xinerama0 \
+            xauth xvfb
 
       - name: Install Python dependencies
         run: |
@@ -143,7 +147,14 @@ jobs:
           tar -czf "dist/$ASSET_NAME" -C dist/GeForceNOWRichPresence .
           unpacked="$(mktemp -d)"
           tar -xzf "dist/$ASSET_NAME" -C "$unpacked"
-          xvfb-run -a "$unpacked/GeForceNOWRichPresence" --smoke-test
+          QT_QPA_PLATFORM=xcb QT_DEBUG_PLUGINS=1 xvfb-run -a "$unpacked/GeForceNOWRichPresence" --smoke-test || {
+            smoke_status=$?
+            xcb_plugin="$(find "$unpacked/_internal" -name libqxcb.so -print -quit)"
+            if [[ -n "$xcb_plugin" ]]; then
+              LD_LIBRARY_PATH="$unpacked/_internal${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$xcb_plugin" || true
+            fi
+            exit "$smoke_status"
+          }
         shell: bash
 
       - name: Packaging - macOS
