@@ -171,7 +171,7 @@ jobs:
           ditto -x -k "$archive" "$unpacked"
           unpacked_app="$unpacked/GeForceNOWRichPresence.app"
           executable="$unpacked_app/Contents/MacOS/GeForceNOWRichPresence"
-          lipo -verify_arch "$MACOS_TARGET_ARCH" "$executable"
+          lipo "$executable" -verify_arch "$MACOS_TARGET_ARCH"
           codesign --verify --deep --strict "$unpacked_app"
           if [[ "$MACOS_NOTARIZE" == true ]]; then
             xcrun stapler validate "$unpacked_app"
