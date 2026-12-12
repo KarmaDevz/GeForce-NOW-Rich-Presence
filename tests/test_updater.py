@@ -25,6 +25,51 @@ class TestUpdaterChecksumAndMetadata(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def test_macos_asset_must_match_running_architecture(self):
+        from src.core import utils
+
+        arm = {"name": "GeForceNOWRichPresence-Darwin-arm64.zip"}
+        intel = {"name": "GeForceNOWRichPresence-Darwin-x86_64.zip"}
+        legacy = {"name": "GeForceNOWRichPresence-macOS.zip"}
+        with patch.multiple(utils, IS_WINDOWS=False, IS_MACOS=True, IS_LINUX=False):
+            with patch("src.core.updater.platform.machine", return_value="arm64"):
+                self.assertIs(get_platform_asset({"assets": [legacy, intel, arm]}), arm)
+                self.assertIsNone(get_platform_asset({"assets": [legacy, intel]}))
+            with patch("src.core.updater.platform.machine", return_value="x86_64"):
+                self.assertIs(get_platform_asset({"assets": [arm, legacy, intel]}), intel)
+
+    def test_windows_and_linux_prefer_current_archives(self):
+        from src.core import utils
+
+        windows = {"name": "GeForceNOWRichPresence-Portable-x64.zip"}
+        old_windows = {"name": "GeForceNOWRichPresence-Windows.zip"}
+        installer = {"name": "GeForcePresenceSetupv3.4.0.exe"}
+        linux = {"name": "GeForceNOWRichPresence-Linux-x64.tgz"}
+        old_linux = {"name": "GeForceNOWRichPresence-Linux.tar.gz"}
+        with patch.multiple(utils, IS_WINDOWS=True, IS_MACOS=False, IS_LINUX=False):
+            self.assertIs(get_platform_asset({"assets": [old_windows, installer, windows]}), windows)
+            self.assertIs(get_platform_asset({"assets": [installer, old_windows]}), old_windows)
+            self.assertIs(get_platform_asset({"assets": [installer]}), installer)
+        with patch.multiple(utils, IS_WINDOWS=False, IS_MACOS=False, IS_LINUX=True):
+            with patch("src.core.updater.platform.machine", return_value="x86_64"):
+                self.assertIs(get_platform_asset({"assets": [old_linux, linux]}), linux)
+                self.assertIs(get_platform_asset({"assets": [old_linux]}), old_linux)
+            with patch("src.core.updater.platform.machine", return_value="aarch64"):
+                self.assertIsNone(get_platform_asset({"assets": [linux]}))
+
+    def test_windows_same_release_compares_installer_before_switching_to_portable(self):
+        from src.core import utils
+
+        installer = {"name": "GeForcePresenceSetupv3.4.0.exe"}
+        portable = {"name": "GeForceNOWRichPresence-Portable-x64.zip"}
+        installed_build = {"asset_name": installer["name"], "version": "3.4.0"}
+        release = {"tag_name": "v3.4.0", "assets": [portable, installer]}
+        with patch.multiple(utils, IS_WINDOWS=True, IS_MACOS=False, IS_LINUX=False):
+            with patch("src.core.updater.VERSION", "v3.4.0"):
+                self.assertIs(get_platform_asset(release, installed_build), installer)
+            with patch("src.core.updater.VERSION", "v3.3.5"):
+                self.assertIs(get_platform_asset(release, installed_build), portable)
+
     def test_parse_sha256sums(self):
         sample_sums = """
         # This is a comment

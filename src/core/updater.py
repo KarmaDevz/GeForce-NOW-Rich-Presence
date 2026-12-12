@@ -3,6 +3,7 @@ import os
 import json
 import hashlib
 import logging
+import platform
 import requests
 import subprocess
 import tempfile
@@ -259,30 +260,100 @@ def save_installed_build(build_info: dict, file_path: Optional[Union[str, Path]]
                 pass
         return False
 
-def get_platform_asset(release_data: dict) -> Optional[dict]:
+def get_platform_asset(release_data: dict, installed_build: Optional[dict] = None) -> Optional[dict]:
     """
     Finds the exact asset dictionary matching the current operating system.
     """
     from src.core.utils import IS_WINDOWS, IS_MACOS, IS_LINUX
     assets = release_data.get("assets", [])
-    
-    # 1. Look for platform specific zip / tar.gz for silent updates
-    for asset in assets:
-        name_lower = asset.get("name", "").lower()
-        if IS_WINDOWS and name_lower.endswith(".zip") and "windows" in name_lower:
-            return asset
-        elif IS_MACOS and name_lower.endswith(".zip") and "macos" in name_lower:
-            return asset
-        elif IS_LINUX and name_lower.endswith(".tar.gz") and "linux" in name_lower:
-            return asset
+    by_name = {asset.get("name", "").lower(): asset for asset in assets}
 
-    # 2. Fallback to Windows .exe installer if on Windows
     if IS_WINDOWS:
+        current_version = parse_version(VERSION)
+        if (installed_build
+                and parse_version(installed_build.get("version", "")) == current_version
+                and parse_version(release_data.get("tag_name", "")) == current_version):
+            installed_name = (installed_build.get("asset_name") or "").lower()
+            if installed_name.endswith(".exe") and installed_name in by_name:
+                return by_name[installed_name]
+        portable = by_name.get("geforcenowrichpresence-portable-x64.zip")
+        if portable:
+            return portable
+        for name, asset in by_name.items():
+            if name.endswith(".zip") and "windows" in name:
+                return asset
         for asset in assets:
             if asset.get("name", "").lower().endswith(".exe"):
                 return asset
 
+    if IS_MACOS:
+        arch = platform.machine().lower()
+        if arch in ("arm64", "x86_64"):
+            return by_name.get(f"geforcenowrichpresence-darwin-{arch}.zip")
+
+    if IS_LINUX and platform.machine().lower() in ("x86_64", "amd64"):
+        archive = by_name.get("geforcenowrichpresence-linux-x64.tgz")
+        if archive:
+            return archive
+        for name, asset in by_name.items():
+            if name.endswith(".tar.gz") and "linux" in name:
+                return asset
+
     return None
+
+
+def get_macos_app_path() -> Optional[Path]:
+    executable_dir = Path(sys.executable).parent
+    contents = executable_dir.parent
+    if executable_dir.name == "MacOS" and contents.name == "Contents" and contents.parent.suffix == ".app":
+        return contents.parent
+    return None
+
+
+MACOS_UPDATE_SCRIPT = r'''
+pid=$1
+archive=$2
+app=$3
+pending_build=$4
+installed_build=$5
+flag=$6
+version=$7
+
+while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+
+install_app() {
+    stage=$(mktemp -d "$(dirname "$app")/.geforce-update.XXXXXXXX") || return 1
+    original="$stage/original.app"
+    replacement="$stage/GeForceNOWRichPresence.app"
+    trap 'if [ ! -e "$original" ]; then rm -rf "$stage"; fi' EXIT
+
+    /usr/bin/ditto -x -k "$archive" "$stage" || return 1
+    requirement=$(/usr/bin/codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')
+    [ -n "$requirement" ] || return 1
+    /usr/bin/codesign --verify --deep --strict -R "$requirement" "$replacement" || return 1
+    if [ -x /usr/bin/syspolicy_check ]; then
+        /usr/bin/syspolicy_check distribution "$replacement" || return 1
+    else
+        /usr/sbin/spctl --assess --type execute "$replacement" || return 1
+    fi
+
+    mv "$app" "$original" || return 1
+    if ! mv "$replacement" "$app"; then
+        mv "$original" "$app"
+        return 1
+    fi
+
+    rm -rf "$original"
+    mv -f "$pending_build" "$installed_build"
+    rm -f "$archive"
+}
+
+if ! install_app; then
+    rm -f "$pending_build"
+    printf '{"timestamp": %s, "version": "%s", "error": "Could not verify or replace the macOS app"}\n' "$(date +%s)" "$version" > "$flag"
+fi
+[ ! -d "$app" ] || /usr/bin/open "$app"
+'''
 
 def get_remote_checksum(release_data: dict, asset_name: str) -> Optional[str]:
     """
@@ -408,7 +479,8 @@ class UpdateWorker(QThread):
             latest_version_str = data.get("tag_name", "v0.0.0")
             logger.info(f"📦 Versión actual: {VERSION}, Última versión GitHub: {latest_version_str}")
 
-            platform_asset = get_platform_asset(data)
+            installed_build = get_installed_build()
+            platform_asset = get_platform_asset(data, installed_build)
             if not platform_asset:
                 logger.warning("No se encontró un archivo de actualización compatible para la plataforma.")
                 self.check_finished.emit(False, "", "", "", {}, "no_asset")
@@ -417,8 +489,6 @@ class UpdateWorker(QThread):
             asset_name = platform_asset.get("name", "")
             update_url = platform_asset.get("browser_download_url", "")
             remote_sha256 = get_remote_checksum(data, asset_name)
-            installed_build = get_installed_build()
-
             should_update, reason = is_build_newer_or_different(
                 current_version_str=VERSION,
                 installed_build=installed_build,
@@ -472,7 +542,7 @@ class UpdateWorker(QThread):
             url_lower = self.download_url.lower()
             if url_lower.endswith(".zip"):
                 ext = ".zip"
-            elif url_lower.endswith(".tar.gz"):
+            elif url_lower.endswith((".tar.gz", ".tgz")):
                 ext = ".tar.gz"
             else:
                 ext = ".exe"
@@ -581,11 +651,12 @@ class UpdateDialog(QDialog):
 
     def start_download(self):
         if getattr(sys, "frozen", False):
-            install_dir = Path(sys.executable).parent
+            from src.core.utils import IS_MACOS
+            macos_app = get_macos_app_path() if IS_MACOS else None
+            install_dir = macos_app.parent if macos_app else Path(sys.executable).parent
             try:
-                test_file = install_dir / ".write_test"
-                test_file.write_text("test")
-                test_file.unlink()
+                with tempfile.TemporaryDirectory(dir=install_dir):
+                    pass
             except Exception as e:
                 logger.error(f"No write permissions in install directory: {e}")
                 from src.ui.dialogs import GamingMessageBox
@@ -678,27 +749,15 @@ class UpdateDialog(QDialog):
                         sys.exit(0)
                         
                     elif IS_MACOS:
-                        # Bash auto-update for macOS
-                        bash_cmd = (
-                            f"sleep 1; "
-                            f"while kill -0 {pid} 2>/dev/null; do sleep 0.1; done; "
-                            f"temp_extract=$(mktemp -d); "
-                            f"if unzip -o '{archive_path}' -d \"$temp_extract\" && [ -f \"$temp_extract/GeForceNOWRichPresence\" ]; then "
-                            f"  rm -rf '{install_dir}/_internal' '{install_dir}/lang'; "
-                            f"  cp -R \"$temp_extract\"/* '{install_dir}/'; "
-                            f"  [ -f '{pending_build_path}' ] && mv -f '{pending_build_path}' '{target_build_path}'; "
-                            f"  rm -f '{archive_path}'; "
-                            f"  rm -rf \"$temp_extract\"; "
-                            f"  open '{exe_path}'; "
-                            f"else "
-                            f"  [ -f '{pending_build_path}' ] && rm -f '{pending_build_path}'; "
-                            f"  osascript -e 'display alert \"Error de Actualización\" message \"No se pudieron reemplazar los archivos de la aplicación por falta de permisos o error de descompresión.\"'; "
-                            f"  echo \"{{\\\"timestamp\\\": $(date +%s), \\\"version\\\": \\\"{version_str}\\\", \\\"error\\\": \\\"Extraction failed on macOS\\\"}}\" > '{flag_path}'; "
-                            f"  rm -rf \"$temp_extract\"; "
-                            f"fi"
-                        )
-                        logger.info(f"Ejecutando auto-actualizador silencioso en segundo plano (macOS): {bash_cmd}")
-                        subprocess.Popen(["bash", "-c", bash_cmd])
+                        macos_app = get_macos_app_path()
+                        if macos_app is None:
+                            Path(pending_build_path).unlink(missing_ok=True)
+                            raise RuntimeError("Open the downloaded ZIP and install the macOS app bundle manually.")
+                        subprocess.Popen([
+                            "/bin/bash", "-c", MACOS_UPDATE_SCRIPT, "geforce-update", str(pid),
+                            archive_path, str(macos_app), pending_build_path, target_build_path,
+                            flag_path, version_str,
+                        ], start_new_session=True)
                         sys.exit(0)
                         
                     elif IS_LINUX:
@@ -829,7 +888,11 @@ class Updater(QObject):
                 self.update_status_changed.emit()
                 if not silent:
                     from src.ui.dialogs import GamingMessageBox
-                    GamingMessageBox.show_info(self.parent_widget, t.get("no_updates", "No Updates"), t.get("latest_version_msg", "You are using the latest version."))
+                    if reason == "no_asset":
+                        message = t.get("no_compatible_update", "The latest release has no package for this device.")
+                    else:
+                        message = t.get("latest_version_msg", "You are using the latest version.")
+                    GamingMessageBox.show_info(self.parent_widget, t.get("no_updates", "No Updates"), message)
         finally:
             self.checking_updates = False
 

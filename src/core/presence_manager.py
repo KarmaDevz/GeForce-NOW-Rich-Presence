@@ -17,6 +17,7 @@ import json
 from typing import Optional, Dict, List
 import threading
 from src.core.app_launcher import AppLauncher
+from src.core.gfn_x11 import read_geforce_window_titles
 
 from PyQt5.QtCore import QObject, pyqtSignal, QTimer
 
@@ -86,6 +87,9 @@ class PresenceManager(QObject):
         self.scraper = SteamScraper(self.cookie_manager.env_cookie, test_rich_url)
 
         self.last_game = None
+        self._presence_snapshot = (None, {})
+        self.active_detected_game_key: Optional[str] = None
+        self._detected_from_live_window = False
         self.forced_game = None
         self._last_forced_game = None
 
@@ -228,7 +232,10 @@ class PresenceManager(QObject):
             # Identify games that actually need syncing
             games_to_process = []
             for game_key, info in current_games.items():
-                if not info.get("client_id") or not info.get("executable_path"):
+                if (
+                    (not info.get("client_id") or not info.get("executable_path"))
+                    and not self.config_manager.has_game_override(game_key)
+                ):
                     games_to_process.append((game_key, info))
                 else:
                     processed += 1 # Already done
@@ -265,18 +272,15 @@ class PresenceManager(QObject):
                     if top.get("score", 0) >= DISCORD_AUTO_APPLY_THRESHOLD:
                         # We found a match!
                         match = top
-                        entry = info.copy()
-                        changed = False
+                        entry = {}
                         
-                        if match.get("exe") and not entry.get("executable_path"):
+                        if match.get("exe") and not info.get("executable_path"):
                             entry["executable_path"] = match["exe"]
-                            changed = True
                         
-                        if match.get("id") and not entry.get("client_id"):
+                        if match.get("id") and not info.get("client_id"):
                             entry["client_id"] = match["id"]
-                            changed = True
                         
-                        if changed:
+                        if entry:
                             changed_info = (game_key, entry)
                 
                 return changed_info
@@ -315,23 +319,8 @@ class PresenceManager(QObject):
                             self.sync_progress.emit(processed, total_games, updated_count, eta_str)
                             last_emit_time = current_time
 
-            if updated_count > 0:
-                # Bulk update
-                config_path = CONFIG_DIR / "games_config_merged.json"
-                # Reload to be safe before saving
-                games_config = safe_json_load(config_path) or {}
-                
-                for k, v in games_to_update.items():
-                    # Merge updates
-                    if k in games_config:
-                        games_config[k].update(v)
-                    else:
-                        games_config[k] = v
-                    # Also update memory map
-                    if k in self.games_map:
-                        self.games_map[k].update(v)
-
-                save_json(games_config, config_path)
+            updated_count = self.config_manager.update_game_catalog(games_to_update)
+            if updated_count:
                 logger.info(f"✅ Sincronización completada: {updated_count} juegos actualizados con datos de Discord.")
             else:
                 logger.info("✅ Sincronización completada: No se requirieron actualizaciones.")
@@ -814,7 +803,7 @@ class PresenceManager(QObject):
         return self._http_session
 
     def _fetch_discord_apps_cached(self, force_download: bool = False):
-        backup_path = CONFIG_DIR / "discord_apps_cache_backup.json"
+        backup_path = DISCORD_CACHE_PATH.with_name("discord_apps_cache_backup.json")
         
         try:
             # 1. Intentar cargar archivo de caché principal si no forzamos descarga y no ha expirado
@@ -824,7 +813,6 @@ class PresenceManager(QObject):
                     ts = data.get("_ts", 0)
                     apps = data.get("apps", [])
                     if apps and (time.time() - ts < DISCORD_CACHE_TTL):
-                        self._last_apps_ts = ts
                         # Si no existe la copia de respaldo, crearla
                         if not backup_path.exists():
                             save_json(data, backup_path)
@@ -888,7 +876,8 @@ class PresenceManager(QObject):
                             to_save = {"_ts": ts, "source": source_type, "apps": apps}
                             save_json(to_save, DISCORD_CACHE_PATH)
                             save_json(to_save, backup_path)
-                            self._last_apps_ts = to_save["_ts"]
+                            with self._apps_lock:
+                                self._cached_apps_normalized = None
                             with self._match_cache_lock:
                                 self._match_cache.clear()
                             logger.info(f"✅ Caché de Discord actualizado desde {source_name} ({len(apps)} apps).")
@@ -915,16 +904,15 @@ class PresenceManager(QObject):
                     logger.info("ℹ️ Usando caché local existente (vencido pero válido).")
                     if not backup_path.exists():
                         save_json(data, backup_path)
-                    self._last_apps_ts = data.get("_ts", 0)
                     return data.get("apps", [])
 
-            # Fallback local 2: Cargar copia de respaldo local (backup_path)
-            if backup_path.exists():
-                backup_data = safe_json_load(backup_path)
+            for fallback_path in (backup_path, CONFIG_DIR / "discord_apps_cache.json"):
+                if fallback_path == DISCORD_CACHE_PATH or not fallback_path.is_file():
+                    continue
+                backup_data = safe_json_load(fallback_path)
                 if validate_discord_cache(backup_data):
-                    logger.info("ℹ️ Cargando copia de respaldo local (backup) para Discord.")
+                    logger.info("Usando catálogo de respaldo de Discord: %s", fallback_path)
                     save_json(backup_data, DISCORD_CACHE_PATH)
-                    self._last_apps_ts = backup_data.get("_ts", 0)
                     return backup_data.get("apps", [])
 
         except Exception as e:
@@ -1029,7 +1017,8 @@ class PresenceManager(QObject):
         if not game_name:
             return []
 
-        cache_key = game_name.lower()
+        normalized_name = game_name.lower()
+        cache_key = (normalized_name, max_candidates)
         with self._match_cache_lock:
             if cache_key in self._match_cache:
                 return self._match_cache[cache_key]
@@ -1039,7 +1028,7 @@ class PresenceManager(QObject):
             return []
 
         candidates = []
-        gnl = cache_key
+        gnl = normalized_name
         use_rapidfuzz = bool(fuzz and hasattr(fuzz, "ratio"))
 
         logger.debug("🔍 Buscando coincidencias con Discord (optimizado)...")
@@ -1121,45 +1110,23 @@ class PresenceManager(QObject):
         })
 
     def _apply_discord_match(self, game_key: str, match: dict):
-        try:
-            if not match or "id" not in match:
-                return False
-            config_path = CONFIG_DIR / "games_config_merged.json"
-            games_config = safe_json_load(config_path) or {}
-
-            entry = games_config.get(game_key, {}) or {}
-
-            if match.get("exe"):
-                current_exe = entry.get("executable_path")
-                if not current_exe:
-                    entry["executable_path"] = match["exe"]
-            
-            if match.get("id"):
-                current_id = entry.get("client_id")
-                if not current_id:
-                    entry["client_id"] = match["id"]
-            
-            games_config[game_key] = entry
-            save_json(games_config, config_path)
-            self.games_map = games_config
-            
-            # Update forced_game if it matches
-            if self.forced_game and self.forced_game.get("name") == game_key:
-                if match.get("id") and not self.forced_game.get("client_id"):
-                    self.forced_game["client_id"] = match["id"]
-                if match.get("exe") and not self.forced_game.get("executable_path"):
-                    self.forced_game["executable_path"] = match["exe"]
-                logger.info(f"🔄 Forced game '{game_key}' updated live with Discord data.")
-
-            logger.info(f"✅ Discord match aplicado para '{game_key}': id={match.get('id')}, exe={match.get('exe')}")
-            return True
-        except Exception as e:
-            logger.error(f"❌ Error aplicando discord match: {e}")
+        if not match or not self.config_manager:
             return False
+        fields = {"client_id": match.get("id"), "executable_path": match.get("exe")}
+        updated = self.config_manager.update_game_catalog({game_key: fields})
+
+        if self.forced_game and self.forced_game.get("name") == game_key:
+            entry = self.games_map.get(game_key, {})
+            for field in fields:
+                if entry.get(field) and not self.forced_game.get(field):
+                    self.forced_game[field] = entry[field]
+        return bool(updated)
 
     def _ensure_discord_match(self, game_key: str):
         try:
             if not game_key or not game_key.strip():
+                return
+            if self.config_manager and self.config_manager.has_game_override(game_key):
                 return
 
             # Check attempt limit
@@ -1237,7 +1204,8 @@ class PresenceManager(QObject):
                         if applied:
                             logger.info(f"🔁 Aplicado automaticamente match Discord: {top.get('name')} (score {top.get('score'):.2f})")
                         return
-                    self.request_match_selection.emit(game_key, candidates)
+                    if not self.config_manager or not self.config_manager.has_game_override(game_key):
+                        self.request_match_selection.emit(game_key, candidates)
                 except Exception as e:
                     logger.debug(f"Error en ask_discord_match_for_new_game: {e}")
                 finally:
@@ -1248,12 +1216,75 @@ class PresenceManager(QObject):
         except Exception as e:
             logger.debug(f"Error asegurando discord match: {e}")
 
-    # Slot to receive the selected match from UI
-    def on_match_selected(self, game_key: str, match: dict):
-        if match:
-             self._apply_discord_match(game_key, match)
-        else:
-             logger.info(f"ℹ️ Usuario ignoró match Discord para '{game_key}'")
+    def search_game_corrections(self, query: str, refresh: bool = False) -> list:
+        if refresh:
+            self._fetch_discord_apps_cached(force_download=True)
+
+        candidates = self._find_discord_matches(query, max_candidates=50).copy()
+        seen_names = {candidate["name"].casefold() for candidate in candidates}
+        search = query.casefold()
+        for key, info in self.games_map.copy().items():
+            name = info.get("name") or key
+            normalized = name.casefold()
+            if (search not in normalized or normalized in seen_names
+                    or not (info.get("client_id") or info.get("steam_appid"))):
+                continue
+            seen_names.add(normalized)
+            candidates.append({
+                "name": name,
+                "id": info.get("client_id"),
+                "exe": info.get("executable_path"),
+                "score": 1.0 if search == normalized else 0.8,
+                "catalog_key": key,
+            })
+        return sorted(candidates, key=lambda match: match["score"], reverse=True)[:50]
+
+    def is_active_game(self, game_key: str) -> bool:
+        if self.correctable_game_key != game_key:
+            return False
+        title, live_window = self._read_gfn_window_title()
+        current_name = self._game_name_from_title(title)
+        return bool(live_window and current_name and current_name.casefold() == game_key.casefold())
+
+    @property
+    def correctable_game_key(self) -> Optional[str]:
+        return self.active_detected_game_key if self._detected_from_live_window else None
+
+    def on_match_selected(self, game_key: str, match: dict) -> bool:
+        if not self.config_manager or not match or not match.get("name"):
+            return False
+
+        name = match["name"]
+        catalog = self.games_map.copy()
+        normalized_name = name.casefold()
+        catalog_key = match.get("catalog_key", name)
+        game_config = catalog.get(catalog_key)
+        if game_config is None or (game_config.get("name") or catalog_key).casefold() != normalized_name:
+            game_config = next(
+                (entry for key, entry in catalog.items()
+                 if (entry.get("name") or key).casefold() == normalized_name
+                 and entry.get("client_id") in (None, match.get("id"))),
+                {},
+            )
+        executable = match.get("exe")
+        if not executable and game_config.get("client_id") == match.get("id"):
+            executable = game_config.get("executable_path")
+        patch = {
+            "name": name,
+            "client_id": match.get("id"),
+            "executable_path": executable,
+            "steam_appid": game_config.get("steam_appid"),
+            "image": game_config.get("image") or "steam",
+        }
+        if not self.config_manager.save_game_mapping(game_key, patch):
+            return False
+
+        if self.active_detected_game_key == game_key and not self.forced_game:
+            try:
+                self.update_presence(self.games_map[game_key], preserve_start_time=True)
+            except Exception:
+                logger.exception("Could not refresh presence after correcting %s", game_key)
+        return True
 
     def check_internet_connection(self) -> bool:
         import socket
@@ -1297,19 +1328,33 @@ class PresenceManager(QObject):
             logger.debug("🧹close_fake_executable desde check_presence exception handler")
             self.close_fake_executable()
 
-    def find_active_game(self) -> Optional[dict]:
+    @staticmethod
+    def _is_gfn_error_title(title: str) -> bool:
+        return "Application Launch failed" in title or "Application resource corrupted" in title
+
+    @staticmethod
+    def _game_name_from_title(title: Optional[str]) -> Optional[str]:
+        if not title or PresenceManager._is_gfn_error_title(title):
+            return None
+        if re.match(r'^NVIDIA\s+GeForce\s*NOW\b', title, flags=re.IGNORECASE):
+            return None
+        clean = re.sub(r'\s*(en|on|in|via)?\s*GeForce\s*NOW.*$', '', title, flags=re.IGNORECASE).strip()
+        clean = re.sub(r'[®™]', '', clean).strip()
+        if clean and clean.casefold() != "games":
+            return clean
+        return None
+
+    def _read_gfn_window_title(self) -> tuple[Optional[str], bool]:
         try:
             title = None
             
             if IS_WINDOWS:
                 if not win32gui:
                     logger.error("win32gui not available")
-                    return None
+                    return None, False
                     
                 hwnds = []
                 win32gui.EnumWindows(lambda h, p: p.append(h) if win32gui.IsWindowVisible(h) else None, hwnds)
-                last_title = getattr(self, "_last_window_title", None)
-                
                 # OPTIMIZATION: Get GFN PIDs once to avoid instantiating psutil.Process for every visible window
                 gef_pids = set()
                 try:
@@ -1326,178 +1371,107 @@ class PresenceManager(QObject):
                             continue
                     except Exception:
                         continue
-                    w_title = win32gui.GetWindowText(hwnd)
-                    if w_title and w_title.strip():
-                        title = w_title.strip()
-                        break
+                    candidate = win32gui.GetWindowText(hwnd).strip()
+                    if self._game_name_from_title(candidate) or self._is_gfn_error_title(candidate):
+                        return candidate, True
+                    if candidate:
+                        title = candidate
             
             elif IS_MACOS:
-                # Use AppleScript to get the window title of GeForce NOW.
-                # We do a wildcard search matching all GeForce processes (like GeForceNOW, GeForce NOW, GeForceNOWStreamer, etc.)
-                # to be 100% robust and catch the active streaming window.
-                cmd = """
+                cmd = f"""
+                set titleLines to {{}}
                 tell application "System Events"
-                    set geforceProcesses to every process whose name contains "GeForce"
+                    set geforceProcesses to every process whose name contains "GeForce" and unix id is not {os.getpid()}
                     repeat with proc in geforceProcesses
                         try
-                            set windowNames to name of every window of proc
-                            if count of windowNames > 0 then
-                                set firstWindow to item 1 of windowNames
-                                if firstWindow is not "" then
-                                    return firstWindow
-                                end if
-                            end if
+                            set titleLines to titleLines & (name of every window of proc)
                         end try
                     end repeat
                 end tell
-                return ""
+                set AppleScript's text item delimiters to linefeed
+                return titleLines as text
                 """
                 result = subprocess.run(["osascript", "-e", cmd], capture_output=True, text=True)
                 if result.returncode == 0:
-                    title = result.stdout.strip()
+                    titles = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+                    for candidate in titles:
+                        if self._game_name_from_title(candidate) or self._is_gfn_error_title(candidate):
+                            return candidate, True
+                    if titles:
+                        return titles[0], True
                 
                 # FALLBACK FOR MACOS: If AppleScript failed to fetch the title (e.g. because of accessibility or screen recording permissions),
                 # we read the last game launched directly from the GeForce NOW logs if a GFN process is running!
-                if not title:
-                    is_gfn_running = False
-                    for proc in psutil.process_iter(attrs=['name']):
-                        proc_name = (proc.info.get('name') or "").lower()
-                        if "geforce" in proc_name:
-                            is_gfn_running = True
-                            break
-                    if is_gfn_running:
-                        log_path = Path(os.path.expanduser('~/Library/Application Support/NVIDIA/GeForceNOW/console.log'))
-                        if log_path.exists():
-                            try:
-                                log_content = log_path.read_text(encoding='utf-8', errors='ignore')
-                                drs_names = re.findall(r'\"DRSAppName\":\s*\"([^\"]+)\"', log_content)
-                                if drs_names:
-                                    title = drs_names[-1].strip()
-                                else:
-                                    launches = re.findall(r'Launch game ([^\\[\\n]+)', log_content)
-                                    if launches:
-                                        title = launches[-1].strip()
-                            except Exception as log_err:
-                                logger.debug(f"Error leyendo logs para fallback en macOS: {log_err}")
+                is_gfn_running = any(
+                    proc.pid != os.getpid() and "geforce" in (proc.info.get('name') or "").lower()
+                    for proc in psutil.process_iter(attrs=['name'])
+                )
+                if is_gfn_running:
+                    log_path = Path(os.path.expanduser('~/Library/Application Support/NVIDIA/GeForceNOW/console.log'))
+                    if log_path.exists():
+                        try:
+                            log_content = log_path.read_text(encoding='utf-8', errors='ignore')
+                            drs_names = re.findall(r'\"DRSAppName\":\s*\"([^\"]+)\"', log_content)
+                            if drs_names:
+                                title = drs_names[-1].strip()
+                            else:
+                                launches = re.findall(r'Launch game ([^\\[\\n]+)', log_content)
+                                if launches:
+                                    title = launches[-1].strip()
+                        except Exception as log_err:
+                            logger.debug(f"Error leyendo logs para fallback en macOS: {log_err}")
+                # Historical launch logs can suggest a game for presence, but cannot confirm an active session.
+                return title, False
 
             elif IS_LINUX:
-                # Linux logic using xprop (assumes X11 for now)
-                # We could also try /proc, but window title usually needs X11/Wayland tools
-                try:
-                    # Check if xprop is available
-                    # We are looking for a window with property _NET_WM_NAME or WM_NAME
-                    # and class name (WM_CLASS) related to GeForceNOW (if it exists)
-                    # For now, let's try a generic approach if the user is running it via browser/electron
-                    
-                    # Alternative: use standard 'w' tool or similar if available, but xprop is standard-ish for X11
-                    
-                    # We will try to find a window with "GeForce NOW" in title
-                    # cmd: xprop -root _NET_ACTIVE_WINDOW
-                    # then get title
-                    
-                    # Simple approach: Check all windows (requires tools)
-                    # Better: rely on process name first?
-                    # GFN on linux is likely Chrome/Edge.
-                    
-                    # NOTE: Since GFN is web-based on Linux usually, detection might be tricky without a dedicated app.
-                    # If this is for a dedicated Electron wrapper, we assume process name matches.
-                    
-                    pass 
-                except Exception:
-                    pass
-                
-                # Placeholder for Linux title detection
-                # If running via Browser, title might be "GeForce NOW - Google Chrome"
-                pass
+                if self.is_geforce_running():
+                    for candidate in read_geforce_window_titles():
+                        if self._game_name_from_title(candidate) or self._is_gfn_error_title(candidate):
+                            return candidate, True
+                        title = candidate
             
+            return title, bool(title)
+        except Exception as e:
+            logger.error(f"⚠️ Error leyendo la ventana de GeForce NOW: {e}")
+            return None, False
+
+    def find_active_game(self) -> Optional[dict]:
+        title, self._detected_from_live_window = self._read_gfn_window_title()
+        detected_name = self._game_name_from_title(title)
+        if not detected_name:
+            self.active_detected_game_key = None
             if not title:
                 self.log_once("⚠️ GeForce NOW no está abierto (o sin ventana activa)")
-                return None
-
-            last_title = getattr(self, "_last_window_title", None)
-            if title == last_title:
-                pass
-            else:
-                setattr(self, "_last_window_title", title)
-
-            if "Application Launch failed" in title or "Application resource corrupted" in title:
+            elif self._is_gfn_error_title(title):
                 now = time.time()
-                last_time = getattr(self, "_last_gfn_error_time", 0)
-                if now - last_time > 60:
-                    setattr(self, "_last_gfn_error_time", now)
+                if now - getattr(self, "_last_gfn_error_time", 0) > 60:
+                    self._last_gfn_error_time = now
                     self.gfn_error_detected.emit()
-                return None
+            return None
 
-            clean = re.sub(r'\s*(en|on|in|via)?\s*GeForce\s*NOW.*$', '', title, flags=re.IGNORECASE).strip()
-            clean = re.sub(r'[®™]', '', clean).strip()
-            
-            last_clean = getattr(self, "_last_clean_title", None)
-            if clean != last_clean:
-                setattr(self, "_last_clean_title", clean)
-            if not clean:
-                return None
+        catalog = self.games_map.copy()
+        normalized_name = detected_name.casefold()
+        matching_keys = [key for key in catalog if key.casefold() == normalized_name]
+        game_key = detected_name if detected_name in catalog else next(iter(matching_keys), detected_name)
+        if self.config_manager and not self.config_manager.has_game_override(game_key):
+            game_key = next(
+                (key for key in matching_keys if self.config_manager.has_game_override(key)),
+                game_key,
+            )
+        new_session = self.active_detected_game_key != game_key
+        self.active_detected_game_key = game_key
 
-            appid = None 
-            for game_name, info in self.games_map.items():
-                if clean.lower() == game_name.lower():
-                    if not info.get("steam_appid"):
-                        appid = find_steam_appid_by_name(clean)
-                        if appid:
-                            info["steam_appid"] = appid
-                            config_path = CONFIG_DIR / "games_config_merged.json"
-                            games_config = safe_json_load(config_path) or {}
-                            games_config.setdefault(game_name, {})
-                            games_config[game_name]["steam_appid"] = appid
-                            save_json(games_config, config_path)
-                            logger.info(f"✅ Steam AppID actualizado en JSON para: {game_name} -> {appid}")
-                            self.games_map = games_config
-                    
-                    # Check if missing client_id
-                    if not info.get("client_id"):
-                        try:
-                            threading.Thread(
-                                target=self._ensure_discord_match,
-                                args=(clean,),
-                                daemon=True
-                            ).start()
-                        except Exception as e:
-                            logger.debug(f"no se pudo iniciar hilo de discord-match (update): {e}")
+        game = catalog.get(game_key, {})
+        user_selected_match = self.config_manager and self.config_manager.has_game_override(game_key)
+        if new_session and not game.get("steam_appid") and not user_selected_match:
+            update = {"steam_appid": find_steam_appid_by_name(detected_name)}
+            if game_key not in catalog:
+                update["image"] = "steam"
+            if self.config_manager:
+                self.config_manager.update_game_catalog({game_key: update})
+            game = self.games_map.get(game_key, {**game, **update})
 
-                    # Asegurar que el nombre está en el objeto devuelto
-                    info["name"] = game_name
-                    return info
-            appid = find_steam_appid_by_name(clean)
-            new_game = {
-                "name": clean,
-                "steam_appid": appid,
-                "image": "steam"
-            }
-            self.games_map[clean] = new_game
-            config_path = CONFIG_DIR / "games_config_merged.json"
-            games_config = safe_json_load(config_path) or {}
-            games_config[clean] = new_game
-            save_json(games_config, config_path)
-            updated = self.games_map.get(clean)
-            if updated:
-                new_game = updated
-            logger.info(f"🆕 Juego agregado a config: {clean} (AppID: {appid})")
-            self.games_map = games_config
-
-            try:
-                threading.Thread(
-                    target=self._ensure_discord_match,
-                    args=(clean,),
-                    daemon=True
-                ).start()
-            except Exception as e:
-                logger.debug(f"no se pudo iniciar hilo de discord-match: {e}")
-            return new_game
-
-        except Exception as e:
-            if str(e) == "cannot access local variable 'title' where it is not associated with a value":
-                self.log_once(f"⚠️ GeForce NOW está cerrado")
-            else:
-                logger.error(f"⚠️ Error detectando juego activo: {e}")
+        return {**game, "name": game.get("name") or game_key}
 
     def log_once(self, msg, level="info"):
         if msg != self.last_log_message:
@@ -1514,8 +1488,8 @@ class PresenceManager(QObject):
                 elif IS_MACOS:
                     if name in ("geforcenow", "geforce now"):
                         return True
-                else:
-                    if "geforcenow" in name:
+                elif IS_LINUX:
+                    if name in ("geforcenow", "geforce now"):
                         return True
         except Exception as e:
             logger.debug(f"Error comprobando procesos: {e}")
@@ -1526,7 +1500,7 @@ class PresenceManager(QObject):
             logger.info(f"🧹 Modo forzado desactivado: {self.forced_game.get('name')}")
             self.forced_game = None
 
-    def update_presence(self, game_info: Optional[dict]):
+    def update_presence(self, game_info: Optional[dict], preserve_start_time: bool = False):
         if getattr(self, "forced_game", None):
             game_info = self.forced_game
             current_time = time.time()
@@ -1584,11 +1558,18 @@ class PresenceManager(QObject):
             else:
                 logger.debug("Scraping omitido: Modo offline activo.")
         
-        if current_game and current_game.get("name") in self.games_map:
-            defaults = self.games_map[current_game["name"]]
+        config_key = None
+        if current_game:
+            config_key = current_game["name"]
+            if game_info and not self.forced_game:
+                config_key = self.active_detected_game_key or config_key
+        if config_key in self.games_map:
+            defaults = self.games_map[config_key]
             merged = {**defaults, **current_game}
-            # Protect custom presence keys from being overwritten by defaults
-            for k in ("custom_details", "custom_state", "custom_party_size_current", "custom_party_size_max"):
+            for k in (
+                "custom_details", "custom_state", "custom_details_override", "custom_state_override",
+                "custom_party_size_current", "custom_party_size_max",
+            ):
                 if k in defaults:
                     merged[k] = defaults[k]
             current_game = merged
@@ -1596,7 +1577,7 @@ class PresenceManager(QObject):
         # Check if missing client_id and ensure match
         if current_game:
             if not current_game.get("client_id"):
-                self._ensure_discord_match(current_game["name"])
+                self._ensure_discord_match(config_key)
 
         if game_changed:
             transition = (self.last_game.copy() if isinstance(self.last_game, dict) else self.last_game,
@@ -1614,7 +1595,7 @@ class PresenceManager(QObject):
                 if current_game and current_game.get("executable_path"):
                     self.launch_fake_executable(current_game["executable_path"], current_game.get("name"))
                 
-                if current_game:
+                if current_game and (not preserve_start_time or self.current_game_start_time is None):
                     self.current_game_start_time = int(time.time())
 
         # If current_game is still None, GFN is not running or show_lobby_status is disabled
@@ -1706,25 +1687,16 @@ class PresenceManager(QObject):
         if not party_size_data and current_game.get("party_size"):
              party_size_data = current_game.get("party_size")
 
-        # ---- CUSTOM PRESENCE FALLBACK ----
-        # Use custom values only if real Steam/Scraper data is missing
-        custom_details = current_game.get("custom_details")
-        custom_state = current_game.get("custom_state")
+        # Existing custom text is a fallback unless the user explicitly edited the line.
+        details_override = current_game.get("custom_details_override") is True
+        state_override = current_game.get("custom_state_override") is True
+        custom_details = str(current_game.get("custom_details") or "").strip()
+        custom_state = str(current_game.get("custom_state") or "").strip()
+        details = custom_details if details_override else (details or "").strip() or custom_details
+        state = custom_state if state_override else (state or "").strip() or custom_state
         c_party_curr = current_game.get("custom_party_size_current", 0)
         c_party_max = current_game.get("custom_party_size_max", 0)
 
-        # Check existing data from scraper/defaults
-        has_real_details = (details is not None and len(details.strip()) > 0)
-        has_real_state = (state is not None and len(state.strip()) > 0)
-        
-        # If no real details, check custom
-        if not has_real_details and custom_details is not None and len(str(custom_details).strip()) > 0:
-            details = str(custom_details)
-        
-        # If no real state, check custom
-        if not has_real_state and custom_state is not None and len(str(custom_state).strip()) > 0:
-            state = str(custom_state)
-            
         # Party Size Logic:
         # Steam/Scraper usually provides Group Size (Current) but not Max.
         # Custom Presence provides Max (and optionally Current).
@@ -1763,10 +1735,6 @@ class PresenceManager(QObject):
             self.emit_presence_status()
             return
 
-        # Ensure details has fallback so Discord Rich Presence always displays card content
-        if not details and not state:
-            details = self.texts.get("playing_on_gfn", "En GeForce NOW")
-
         presence_data = {
             "details": details,
             "state": state,
@@ -1799,7 +1767,8 @@ class PresenceManager(QObject):
                 except Exception as e2:
                     logger.error(f"❌ Falló la reconexión a Discord RPC: {e2}")
 
-        self.last_game = dict(current_game) if isinstance(current_game, dict) else current_game
+        self.last_game = dict(current_game)
+        self._presence_snapshot = (self.last_game, {"details": details, "state": state})
         
         if (hasattr(self, "_force_stop_time") and 
             time.time() - self._force_stop_time >= 10):
@@ -1821,42 +1790,37 @@ class PresenceManager(QObject):
         return True
     
 
-    def set_custom_presence(self, data: dict):
-        """
-        Sets persistent custom presence data for the currently active (or forced) game.
-        Keys: custom_details, custom_state, custom_party_size_current, custom_party_size_max
-        """
+    def _custom_presence_target(self):
         game = self.forced_game or self.last_game
         if not game:
-            return False
-            
-        game_key = game.get("name")
+            return None, None
+        detected_key = self.active_detected_game_key if not self.forced_game else None
+        return detected_key or game.get("name"), game
+
+    def get_custom_presence(self):
+        game_key, game = self._custom_presence_target()
         if not game_key:
+            return None
+        displayed_game, displayed_text = self._presence_snapshot
+        if displayed_game is self.last_game and self.is_same_game(displayed_game, game):
+            return game_key, {**displayed_game, **displayed_text}
+        return game_key, {**self.games_map.get(game_key, {}), **game}
+
+    def set_custom_presence(self, data: dict, expected_game_key: Optional[str] = None):
+        game_key, game = self._custom_presence_target()
+        if not game_key or not self.config_manager or (expected_game_key is not None and game_key != expected_game_key):
             return False
-            
-        # Update memory map
-        if game_key in self.games_map:
-            self.games_map[game_key].update(data)
-        
-        # Update configuration file
-        config_path = CONFIG_DIR / "games_config_merged.json"
-        games_config = safe_json_load(config_path) or {}
-        
-        if game_key in games_config:
-            games_config[game_key].update(data)
-        else:
-            games_config[game_key] = data
-            
-        save_json(games_config, config_path)
+
+        data = dict(data)
+        for field in ("custom_details", "custom_state"):
+            if field in data:
+                data[f"{field}_override"] = True
+        if not self.config_manager.save_game_mapping(game_key, data):
+            return False
         logger.info(f"✏️ Custom Presence updated for {game_key}: {data}")
     
-        # Actualiza el juego forzado o el último juego
-        if self.forced_game:
-            self.forced_game.update(data)
-        if self.last_game:
-            self.last_game.update(data)
-            
-        self.update_presence(game) # Pasa el objeto
+        game.update(data)
+        self.update_presence(game, preserve_start_time=True)
         return True
 
     def emit_presence_status(self):

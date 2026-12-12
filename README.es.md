@@ -36,7 +36,7 @@ Por defecto, Discord solo muestra un estado genérico de **"Jugando a NVIDIA GeF
 - 🛠️ **Centro de Diagnóstico**: Visor de registros (logs) integrado con resaltado de sintaxis y cuadro de diálogo con reportador de fallos automático para copiar detalles del error al portapapeles al instante.
 - 🔄 **Actualizaciones Silenciosas Multiplataforma**: Actualizador en segundo plano integrado que detecta, descarga y extrae dinámicamente las actualizaciones para Windows, macOS y Linux sin bucles infinitos.
 - 🚀 **Inicio Automático**: Configura fácilmente el arranque con el sistema operativo directamente desde el menú de la bandeja.
-- 💻 **100% Multiplataforma**: Soporte y compilaciones nativas para Windows, macOS y Linux.
+- 💻 **Compilaciones de escritorio** para Windows, macOS y Linux. Consulta el estado de la detección por plataforma en la sección de instalación.
 
 ---
 
@@ -81,22 +81,32 @@ Esta aplicación está construida con librerías modernas y eficientes de Python
 ## 📥 Instalación
 
 ### Windows
-1. Descarga el instalador (`GeForcePresenceSetup.exe`) o el archivo ejecutable portable (`GeForceNOWRichPresence-Windows.zip`) desde la página de [**Última Versión**](https://github.com/KarmaDevz/GeForce-NOW-Rich-Presence/releases/latest).
-2. Ejecuta el instalador e inicia el programa. Se ejecutará en la bandeja del sistema.
+1. Descarga el instalador `GeForcePresenceSetupv*.exe` o la versión portable `GeForceNOWRichPresence-Portable-x64.zip` desde la página de [última versión](https://github.com/KarmaDevz/GeForce-NOW-Rich-Presence/releases/latest).
+2. Ejecuta el instalador o extrae la versión portable y abre `GeForceNOWRichPresence.exe`. El programa aparecerá en la bandeja del sistema.
 
 ### macOS
-1. Descarga el archivo `GeForceNOWRichPresence-macOS.zip` desde la sección de Releases.
-2. Extrae la carpeta.
-3. Para desbloquear todos los componentes y evitar alertas de seguridad de macOS Gatekeeper, abre la **Terminal** y ejecuta:
-   ```bash
-   xattr -cr /ruta/a/GeForceNOWRichPresence
-   ```
-   *(O escribe `xattr -cr ` y arrastra la carpeta descomprimida a la Terminal)*.
-4. Ejecuta el binario `GeForceNOWRichPresence`.
+1. Consulta el chip o procesador en **Acerca de esta Mac**. Descarga `GeForceNOWRichPresence-Darwin-arm64.zip` para Apple Silicon o `GeForceNOWRichPresence-Darwin-x86_64.zip` para Intel desde Releases cuando esté disponible.
+2. Extrae el ZIP, mueve `GeForceNOWRichPresence.app` a Aplicaciones y ábrela desde Finder. El icono aparecerá en la barra de menús.
+3. Para detectar la ventana de GeForce NOW, la app usa System Events. Si macOS solicita permiso, activa la app en **Configuración del Sistema → Privacidad y seguridad → Automatización** y en **Accesibilidad**. macOS gestiona estos permisos por separado de la notarización.
+
+El ZIP antiguo de macOS requiere una actualización manual al formato `.app`. Si la versión no incluye un ZIP para macOS, puedes ejecutar el proyecto desde el código fuente. GitHub Actions publica los ZIP de macOS en Releases después de firmarlos y notarizarlos. [Configurar la firma de macOS en GitHub Actions](./README.md#signing-macos-builds-in-github-actions)
 
 ### Linux
-1. Descarga el archivo `GeForceNOWRichPresence-Linux.tar.gz`.
-2. Extrae los archivos, marca el binario como ejecutable (`chmod +x GeForceNOWRichPresence`) y ejecútalo.
+1. Descarga `GeForceNOWRichPresence-Linux-x64.tgz`, compilado en Ubuntu 24.04 para x86-64.
+2. Extrae el archivo y ejecuta `./GeForceNOWRichPresence` desde la carpeta extraída. El escritorio debe admitir iconos en la bandeja del sistema.
+3. La detección automática usa `xprop` (`x11-utils` en Ubuntu) con el cliente oficial de NVIDIA GeForce NOW en X11 y con sus ventanas visibles desde XWayland. Las sesiones en navegador y las ventanas nativas de Wayland quedan pendientes. [Cliente de NVIDIA para Linux](https://www.nvidia.com/en-us/geforce-now/download/)
+
+### Conservar las selecciones al actualizar
+
+Para la primera actualización desde una versión antigua portable de Windows, macOS o Linux, conserva la carpeta anterior hasta trasladar tus datos. Antes de iniciar la versión nueva, copia `games_config_merged.json` y `games_config_merged_backup.json`, si existen, de la carpeta `_internal/config` o `config` anterior a una carpeta `legacy_game_catalog` dentro de los datos de usuario. El instalador de Windows hace este paso en las instalaciones existentes.
+
+| Plataforma | Carpeta de datos de usuario |
+| --- | --- |
+| Windows | `%APPDATA%\geforce_presence` |
+| macOS | `~/Library/Application Support/geforce_presence` |
+| Linux | `~/.config/geforce_presence` |
+
+Tras la migración, la app guarda tus selecciones en `game_mappings.json` dentro de esa carpeta y las conserva al actualizar el ejecutable o el catálogo de juegos.
 
 ---
 

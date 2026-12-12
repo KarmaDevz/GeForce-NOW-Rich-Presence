@@ -7,7 +7,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from PyQt5.QtWidgets import QApplication
-from PyQt5.QtGui import QFontDatabase
+from PyQt5.QtGui import QFontDatabase, QIcon
 
 from src.core.utils import (
     BASE_DIR, CONFIG_DIR, LOGS_DIR, LANG_DIR, ASSETS_DIR, LOG_FILE, ENV_PATH,
@@ -22,10 +22,7 @@ from src.core.updater import Updater
 from src.core.app_launcher import AppLauncher
 
 # Setup Logging
-CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
-ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-LANG_DIR.mkdir(parents=True, exist_ok=True)
 
 logger = logging.getLogger('geforce_presence')
 logger.setLevel(logging.DEBUG)
@@ -47,7 +44,7 @@ logger.debug(f"Logs directory: {LOGS_DIR}")
 
 import traceback
 import threading
-from PyQt5.QtCore import QObject, pyqtSignal
+from PyQt5.QtCore import QObject, QTimer, pyqtSignal
 
 class ExceptionSignaler(QObject):
     exception_caught = pyqtSignal(str)
@@ -151,7 +148,22 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--delay", type=int, default=0, help="Delay startup by N seconds")
     parser.add_argument("--logs", action="store_true", help="Abrir directamente el visor de logs sin iniciar la presencia")
+    parser.add_argument("--smoke-test", action="store_true", help=argparse.SUPPRESS)
     args, unknown = parser.parse_known_args()
+
+    if args.smoke_test:
+        app = QApplication(sys.argv[:1])
+        locales_present = all((LANG_DIR / f"{lang}.json").is_file() for lang in ("en", "es", "ru"))
+        catalogs_present = all((CONFIG_DIR / name).is_file() for name in (
+            "games_config_merged.json", "discord_apps_cache.json"
+        ))
+        icons_present = all(not QIcon(str(path)).pixmap(16, 16).isNull() for path in (
+            ASSETS_DIR / "geforce.ico", ASSETS_DIR / "iconos" / "discord.svg"
+        ))
+        if not (locales_present and catalogs_present and icons_present):
+            logger.error("The application bundle is missing translations, catalogs or icons.")
+            sys.exit(1)
+        return
     
     # 0. Standalone Log Viewer Mode
     if args.logs:
@@ -258,9 +270,6 @@ def main():
     if IS_WINDOWS and config_manager.get_setting("start_discord_on_launch", False):
         AppLauncher.launch_discord()
     
-    if IS_WINDOWS and config_manager.get_setting("start_gfn_on_launch", False):
-        AppLauncher.launch_geforce_now()
-
     # 5.2 Update Edge Driver
     #MOVE TO TRAY ICON
     
@@ -298,6 +307,8 @@ def main():
     # 7. Initialize UI
     tray_icon = SystemTrayIcon(presence_manager, texts, config_manager, updater=updater)
     tray_icon.show()
+    if IS_WINDOWS and config_manager.get_setting("start_gfn_on_launch", False):
+        QTimer.singleShot(0, tray_icon.launch_geforce_now)
 
     # 8. Start Monitoring
     presence_manager.start_monitoring()

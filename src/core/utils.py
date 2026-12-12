@@ -34,12 +34,8 @@ def resource_path(*parts):
 # Define common paths
 BASE_DIR = resource_path("")      
 CONFIG_DIR = resource_path("config")
-LOGS_DIR = resource_path("logs")
 LANG_DIR = resource_path("lang")
 ASSETS_DIR = resource_path("assets")
-LOG_FILE = LOGS_DIR / "geforce_presence.log"
-ENV_PATH = resource_path(".env")
-DISCORD_CACHE_PATH = CONFIG_DIR / "discord_apps_cache.json"
 DISCORD_DETECTABLE_URL = "https://discord.com/api/v10/applications/detectable"
 DISCORD_CACHE_TTL = 60 * 60 * 24  # 1 day
 DISCORD_AUTO_APPLY_THRESHOLD = 0.85
@@ -55,6 +51,12 @@ else:
     _appdata = Path.home() / ".config"
 USER_DATA_DIR = _appdata / "geforce_presence"
 USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+_runtime_dir = USER_DATA_DIR if getattr(sys, "frozen", False) else BASE_DIR
+LOGS_DIR = _runtime_dir / "logs"
+LOG_FILE = LOGS_DIR / "geforce_presence.log"
+ENV_PATH = _runtime_dir / ".env"
+DISCORD_CACHE_PATH = _runtime_dir / "config" / "discord_apps_cache.json"
 
 def get_lang_from_registry(default="en"):
     if IS_WINDOWS:
@@ -218,8 +220,12 @@ STEAM_COOKIE=''
 """
     try:
         if not path.exists():
-            path.write_text(default_env_content, encoding="utf-8")
-            logger.info(f"✅ .env creado en: {path}")
+            legacy_path = resource_path(".env")
+            if legacy_path != path and legacy_path.is_file():
+                shutil.copyfile(legacy_path, path)
+            else:
+                path.write_text(default_env_content, encoding="utf-8")
+                logger.info(f"✅ .env creado en: {path}")
     except PermissionError:
         if IS_WINDOWS:
             appdata = Path(os.getenv("APPDATA", Path.home() / "AppData" / "Roaming"))
@@ -306,23 +312,26 @@ def save_cookie_to_env(cookie_value: str, env_path: Path):
     except Exception as e:
         logger.error(f"❌ Error guardando cookie en .env: {e}")
 
-def save_json(obj, path: Path):
+def save_json(obj, path: Path) -> bool:
+    temp_path = None
     try:
         temp_dir = path.parent
         temp_dir.mkdir(parents=True, exist_ok=True)
-        # Write to a temporary file in the same directory (same volume for atomic replace)
         with tempfile.NamedTemporaryFile("w", dir=temp_dir, delete=False, encoding="utf-8", suffix=".tmp") as f:
-            json.dump(obj, f, indent=4, ensure_ascii=False)
             temp_path = Path(f.name)
-        
-        try:
-            temp_path.replace(path)
-        except Exception as replace_err:
-            if temp_path.exists():
-                temp_path.unlink()
-            raise replace_err
+            json.dump(obj, f, indent=4, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        temp_path.replace(path)
+        return True
     except Exception as e:
         logger.error(f"Error guardando JSON {path}: {e}")
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("No se pudo eliminar el archivo temporal %s", temp_path)
+        return False
 
 def validate_discord_cache(data) -> bool:
     """Validates that the discord cache structure is correct."""

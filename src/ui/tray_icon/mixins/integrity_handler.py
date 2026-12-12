@@ -5,9 +5,7 @@ from typing import TYPE_CHECKING
 from PyQt5.QtWidgets import QSystemTrayIcon, QProgressDialog, QApplication
 from PyQt5.QtCore import Qt
 
-from src.core.utils import (get_lang_from_registry, load_locale, CONFIG_DIR, 
-                            validate_games_config, safe_json_load, save_json, 
-                            download_from_github)
+from src.core.utils import IS_WINDOWS, get_lang_from_registry, load_locale
 from src.core.reinstaller import GFNReinstallerWorker
 from src.core.app_launcher import AppLauncher
 from src.ui.dialogs import GAMING_STYLESHEET, GamingMessageBox
@@ -30,39 +28,13 @@ else:
 
 class IntegrityHandlerMixin(Base):
     def verify_integrity(self):
-        # 1. Verify Configuration Files
-        config_ok = True
-        fixed_path = CONFIG_DIR / "games_config_merged.json"
-        
-        data = None
-        if fixed_path.exists():
-            data = safe_json_load(fixed_path)
-            if not validate_games_config(data):
-                config_ok = False
-        else:
-            config_ok = False
-            
-        if not config_ok:
-            logger.info("Verificar Integridad: games_config_merged.json no existe o está corrupto. Descargando de GitHub...")
-            data = download_from_github("games_config_merged.json")
-            if validate_games_config(data):
-                save_json(data, fixed_path)
-                self.pm.games_map = data
-                logger.info("✅ games_config_merged.json restaurado y recargado con éxito.")
-                self.showMessage(
-                    self.texts.get("integrity_title", "Verificar Integridad"), 
-                    "Archivo de configuración restaurado de GitHub correctamente.", 
-                    QSystemTrayIcon.Information, 
-                    3000
-                )
-            else:
-                logger.error("❌ No se pudo descargar el archivo de configuración desde GitHub.")
-                GamingMessageBox.show_warning(
-                    None,
-                    "Error de Integridad",
-                    "El archivo de configuración local está corrupto y no se pudo descargar el respaldo desde GitHub. Por favor comprueba tu conexión a internet."
-                )
-                return
+        if not self.config_manager.verify_games_config():
+            GamingMessageBox.show_warning(
+                None,
+                self.texts.get("integrity_title", "Verify integrity"),
+                self.texts["integrity_catalog_error"],
+            )
+            return
         
         # 2. Validate GeForce NOW
         # Show a progress/status dialog to let the user know we are verifying GeForce NOW
@@ -81,17 +53,11 @@ class IntegrityHandlerMixin(Base):
         QApplication.processEvents()
         
         # If GFN is not running, launch it to check if it corrupts on launch
-        from src.core.app_launcher import AppLauncher
         import sys
         import psutil
         import subprocess
-        
-        target_proc = "GeForceNOW.exe" if sys.platform == "win32" else "GeForceNOW"
-        is_running = AppLauncher._is_process_running_by_name(target_proc)
-        if sys.platform == "darwin" and not is_running:
-            is_running = AppLauncher._is_process_running_by_name("GeForce NOW")
-            
-        if not is_running:
+
+        if not AppLauncher.is_geforce_now_running():
             logger.info("Verificar Integridad: GeForce NOW no está ejecutándose. Iniciando para validar...")
             AppLauncher.launch_geforce_now()
             
@@ -231,6 +197,12 @@ class IntegrityHandlerMixin(Base):
             logger.debug(f"Error in on_download_progress: {e}")
 
     def on_gfn_error_detected(self):
+        if not IS_WINDOWS:
+            self.showMessage(
+                self.texts["gfn_corrupted_title"], self.texts["gfn_repair_manual"], QSystemTrayIcon.Warning, 5000
+            )
+            return
+
         if self._reinstaller_worker and self._reinstaller_worker.isRunning():
             return
         
@@ -257,7 +229,7 @@ class IntegrityHandlerMixin(Base):
 
     def on_reinstall_finished(self):
         self.showMessage("GeForce NOW Reparado", "GeForce NOW se ha reinstalado correctamente.", QSystemTrayIcon.Information, 5000)
-        AppLauncher.launch_geforce_now()
+        self.launch_geforce_now()
 
     def on_reinstall_error(self, err):
         self.showMessage("Error de Reparación", f"No se pudo reinstalar GFN: {err}", QSystemTrayIcon.Warning, 5000)

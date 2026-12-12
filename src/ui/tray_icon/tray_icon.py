@@ -211,6 +211,18 @@ class SystemTrayIcon(QSystemTrayIcon,
             if path.exists():
                 cookie_action.setIcon(QIcon(str(path)))
             cookie_action.triggered.connect(self.obtain_cookie)
+
+        correction_text = TEXTS.get("tray_correct_game", "Wrong game?")
+        if IS_WINDOWS:
+            self.game_correction_action = CustomMenuItemAction(
+                correction_text, "sync.svg", "chevron-right.svg", parent=self.menu
+            )
+            self.menu.addAction(self.game_correction_action)
+        else:
+            self.game_correction_action = self.menu.addAction(correction_text)
+            self.game_correction_action.setIcon(QIcon(str(ASSETS_DIR / "iconos" / "sync.svg")))
+        self.game_correction_action.triggered.connect(self.open_game_correction)
+        self.game_correction_action.setVisible(bool(self.pm.correctable_game_key))
         
         self.menu.addSeparator()
         

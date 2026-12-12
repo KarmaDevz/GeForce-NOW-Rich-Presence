@@ -73,6 +73,9 @@ russian.Donate=💖 Пожертвовать
 english.Star=⭐ Star on GitHub
 spanish.Star=⭐ Dar estrella en GitHub
 russian.Star=⭐ Звезда на GitHub
+english.GameCatalogBackupError=Setup couldn't back up your saved game matches. Close GeForce NOW Rich Presence and try again.
+spanish.GameCatalogBackupError=No se pudo guardar una copia de tus selecciones de juegos. Cierra GeForce NOW Rich Presence y vuelve a intentarlo.
+russian.GameCatalogBackupError=Не удалось создать резервную копию выбранных игр. Закройте GeForce NOW Rich Presence и повторите попытку.
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"
@@ -94,6 +97,51 @@ Type: filesandordirs; Name: "{tmp}\geforce_driver"
 var
   DonateButton: TNewButton;
   StarButton: TNewButton;
+
+function CopyGameCatalog(const SourcePath, DestPath: String): Boolean;
+var
+  TempPath: String;
+begin
+  TempPath := DestPath + '.tmp';
+  Result := CopyFile(SourcePath, TempPath, False);
+  if Result then
+    Result := RenameFile(TempPath, DestPath);
+  if not Result then
+    DeleteFile(TempPath);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  SourceDir, UserDataDir, DestDir, Catalog, Baseline: String;
+begin
+  Result := '';
+  Catalog := 'games_config_merged.json';
+  Baseline := 'games_config_merged_backup.json';
+  SourceDir := ExpandConstant('{app}\_internal\config\');
+  UserDataDir := ExpandConstant('{userappdata}\geforce_presence\');
+  DestDir := UserDataDir + 'legacy_game_catalog\';
+
+  if not FileExists(SourceDir + Catalog) or
+     FileExists(UserDataDir + 'game_mappings.json') or
+     FileExists(DestDir + Catalog) then
+    Exit;
+
+  if not ForceDirectories(DestDir) then
+  begin
+    Result := ExpandConstant('{cm:GameCatalogBackupError}');
+    Exit;
+  end;
+
+  if FileExists(SourceDir + Baseline) and not FileExists(DestDir + Baseline) then
+    if not CopyGameCatalog(SourceDir + Baseline, DestDir + Baseline) then
+    begin
+      Result := ExpandConstant('{cm:GameCatalogBackupError}');
+      Exit;
+    end;
+
+  if not CopyGameCatalog(SourceDir + Catalog, DestDir + Catalog) then
+    Result := ExpandConstant('{cm:GameCatalogBackupError}');
+end;
 
 procedure OpenURL(URL: String);
 var

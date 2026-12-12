@@ -1,4 +1,6 @@
+import logging
 import os
+import threading
 from PyQt5.QtWidgets import QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QHBoxLayout
 from PyQt5.QtCore import Qt, pyqtSignal, QTimer
 from PyQt5.QtGui import QIcon
@@ -6,6 +8,8 @@ from PyQt5.QtGui import QIcon
 from ..constants import ASSETS_DIR
 from src.ui.dialogs import GAMING_STYLESHEET, GamingMessageBox
 from src.core.utils import get_lang_from_registry, load_locale
+
+logger = logging.getLogger("geforce_presence")
 
 try:
     LANG = get_lang_from_registry()
@@ -125,30 +129,29 @@ class AskGameDialog(QDialog):
 
 
 class MatchSelectionDialog(QDialog):
-    def __init__(self, game_key, candidates, parent=None):
+    def __init__(self, game_key, candidates, parent=None, texts=None):
         super().__init__(parent)
+        self.texts = TEXTS if texts is None else texts
 
-        title_text = TEXTS.get("match_title", "Coincidencias para: {busqueda}").replace("{busqueda}", game_key)
+        title_text = self.texts.get("match_title", "Matches for: {busqueda}").replace("{busqueda}", game_key)
         self.setWindowTitle(title_text)
         self.setWindowIcon(QIcon(str(ASSETS_DIR / "geforce.ico")))
         self.setMinimumWidth(540)
         self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
 
-        self.candidates = candidates
-        self.selected_match = None
         self.setStyleSheet(GAMING_STYLESHEET)
 
         layout = QVBoxLayout()
         layout.setContentsMargins(20, 20, 20, 15)
         layout.setSpacing(15)
 
-        from PyQt5.QtWidgets import QTableWidget, QTableWidgetItem, QAbstractItemView, QHeaderView
+        from PyQt5.QtWidgets import QTableWidget, QAbstractItemView, QHeaderView
         
-        self.table_widget = QTableWidget(len(candidates), 3)
+        self.table_widget = QTableWidget(0, 3)
         self.table_widget.setHorizontalHeaderLabels([
-            TEXTS.get("match_col_name", "Nombre"),
-            TEXTS.get("match_col_score", "Coincidencia"),
-            TEXTS.get("match_col_quests", "Misiones de discord")
+            self.texts.get("match_col_name", "Name"),
+            self.texts.get("match_col_score", "Match"),
+            self.texts.get("match_col_quests", "Discord Quests")
         ])
         
         self.table_widget.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -185,6 +188,33 @@ class MatchSelectionDialog(QDialog):
             }
         """)
 
+        layout.addWidget(self.table_widget)
+
+        btn_layout = QHBoxLayout()
+
+        self.confirm_btn = QPushButton(self.texts.get("confirm", "Confirm"))
+        self.confirm_btn.clicked.connect(self.on_confirm)
+
+        self.ignore_btn = QPushButton(self.texts.get("ignore", "Ignore"))
+        self.ignore_btn.setObjectName("secondary")
+        self.ignore_btn.clicked.connect(self.reject)
+
+        btn_layout.addWidget(self.confirm_btn)
+        btn_layout.addWidget(self.ignore_btn)
+        layout.addLayout(btn_layout)
+
+        self.setLayout(layout)
+        self.set_candidates(candidates)
+
+    def set_candidates(self, candidates):
+        from PyQt5.QtWidgets import QTableWidgetItem
+
+        self.candidates = candidates
+        self.selected_match = None
+        self.table_widget.clearContents()
+        self.table_widget.setCurrentCell(-1, -1)
+        self.table_widget.setRowCount(len(candidates))
+        self.confirm_btn.setEnabled(bool(candidates))
         for row, c in enumerate(candidates):
             name_item = QTableWidgetItem(c['name'])
             score_item = QTableWidgetItem(f"{c['score'] * 100:.1f}%")
@@ -201,23 +231,6 @@ class MatchSelectionDialog(QDialog):
             self.table_widget.setItem(row, 1, score_item)
             self.table_widget.setItem(row, 2, quests_item)
 
-        layout.addWidget(self.table_widget)
-
-        btn_layout = QHBoxLayout()
-
-        self.confirm_btn = QPushButton(TEXTS.get("confirm", "Confirmar"))
-        self.confirm_btn.clicked.connect(self.on_confirm)
-
-        self.ignore_btn = QPushButton(TEXTS.get("ignore", "Ignorar"))
-        self.ignore_btn.setObjectName("secondary")
-        self.ignore_btn.clicked.connect(self.reject)
-
-        btn_layout.addWidget(self.confirm_btn)
-        btn_layout.addWidget(self.ignore_btn)
-        layout.addLayout(btn_layout)
-
-        self.setLayout(layout)
-
     def on_confirm(self):
         row = self.table_widget.currentRow()
         if row >= 0:
@@ -226,6 +239,84 @@ class MatchSelectionDialog(QDialog):
         else:
             GamingMessageBox.show_warning(
                 self,
-                TEXTS.get("selection_required", "Selección requerida"),
-                TEXTS.get("selection_required_msg", "Por favor selecciona una opción de la lista.")
+                self.texts.get("selection_required", "Selection required"),
+                self.texts.get("selection_required_msg", "Please select an option from the list.")
             )
+
+
+class GameCorrectionDialog(MatchSelectionDialog):
+    search_finished = pyqtSignal(list)
+
+    def __init__(self, game_key, search_games, texts):
+        super().__init__(game_key, [], texts=texts)
+        self.search_games = search_games
+        self.setWindowTitle(texts.get("game_correction_title", "Choose the correct game"))
+        self.confirm_btn.setText(texts.get("game_correction_save", "Save selection"))
+        self.confirm_btn.setAutoDefault(False)
+        self.ignore_btn.setText(texts.get("cancel", "Cancel"))
+        self.ignore_btn.setAutoDefault(False)
+
+        source_label = QLabel(texts.get("game_correction_detected", "GeForce NOW detected: {game}").format(game=game_key))
+        source_label.setTextFormat(Qt.PlainText)
+        source_label.setWordWrap(True)
+        self.layout().insertWidget(0, source_label)
+
+        search_layout = QHBoxLayout()
+        self.search_entry = QLineEdit(game_key, self)
+        self.search_entry.setPlaceholderText(texts.get("game_correction_search_hint", "Game name"))
+        self.search_entry.returnPressed.connect(self.start_search)
+        self.search_entry.textEdited.connect(self.clear_results)
+        search_layout.addWidget(self.search_entry)
+
+        self.search_button = QPushButton(texts.get("game_correction_search", "Search"))
+        self.search_button.setAutoDefault(False)
+        self.search_button.clicked.connect(self.start_search)
+        search_layout.addWidget(self.search_button)
+
+        self.refresh_button = QPushButton(texts.get("update_list", "Update games database"))
+        self.refresh_button.setObjectName("secondary")
+        self.refresh_button.setAutoDefault(False)
+        self.refresh_button.clicked.connect(lambda: self.start_search(refresh=True))
+        search_layout.addWidget(self.refresh_button)
+        self.layout().insertLayout(1, search_layout)
+
+        self.search_status = QLabel()
+        self.search_status.setWordWrap(True)
+        self.layout().insertWidget(2, self.search_status)
+        self.search_finished.connect(self.show_results)
+        self.search_entry.setFocus()
+        self.search_entry.selectAll()
+        self.start_search()
+
+    def clear_results(self):
+        self.set_candidates([])
+        self.search_status.clear()
+
+    def start_search(self, refresh=False):
+        query = self.search_entry.text().strip()
+        if not query or not self.search_entry.isEnabled():
+            return
+
+        self.set_candidates([])
+        self.search_status.setText(self.texts.get("game_correction_searching", "Searching for games…"))
+        for widget in (self.search_entry, self.search_button, self.refresh_button):
+            widget.setEnabled(False)
+
+        def run_search():
+            try:
+                candidates = self.search_games(query, refresh)
+            except Exception:
+                logger.exception("Game correction search failed")
+                candidates = []
+            self.search_finished.emit(candidates)
+
+        threading.Thread(target=run_search, daemon=True).start()
+
+    def show_results(self, candidates):
+        self.set_candidates(candidates)
+        self.search_status.setText("" if candidates else self.texts.get(
+            "game_correction_no_results", "No games found. Try another name or update the games database."
+        ))
+        for widget in (self.search_entry, self.search_button, self.refresh_button):
+            widget.setEnabled(True)
+        self.search_entry.setFocus()

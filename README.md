@@ -36,7 +36,7 @@ By default, Discord only displays a generic **"Playing NVIDIA GeForce NOW"** sta
 - 🛠️ **Diagnostics Hub**: Built-in, syntax-highlighted log viewer and an automatic crash reporter dialog to copy tracebacks instantly.
 - 🔄 **Multi-Platform Silent Updates**: Built-in silent background updater that detects, downloads, and extracts updates dynamically for Windows, macOS, and Linux without prompt loops.
 - 🚀 **Autostart Toggles**: Easily configure start-with-OS preferences directly from the system tray menu.
-- 💻 **100% Cross-Platform**: Native builds and support for Windows, macOS, and Linux.
+- 💻 **Desktop builds** for Windows, macOS, and Linux. See the platform notes below for game detection support.
 
 ---
 
@@ -81,22 +81,46 @@ This application is built with modern, efficient Python libraries:
 ## 📥 Installation
 
 ### Windows
-1. Download the installer (`GeForcePresenceSetup.exe`) or the portable archive (`GeForceNOWRichPresence-Windows.zip`) from the [Releases Page](https://github.com/KarmaDevz/GeForce-NOW-Rich-Presence/releases/latest).
-2. Run the installer and launch the app. It will run in your system tray.
+1. Download the `GeForcePresenceSetupv*.exe` installer or `GeForceNOWRichPresence-Portable-x64.zip` from the [Releases page](https://github.com/KarmaDevz/GeForce-NOW-Rich-Presence/releases/latest).
+2. Run the installer or extract the portable ZIP and launch `GeForceNOWRichPresence.exe`. It will appear in the system tray.
 
 ### macOS
-1. Download the `GeForceNOWRichPresence-macOS.zip` archive from the Releases page.
-2. Extract the folder.
-3. To bypass repetitive macOS Gatekeeper security prompts for Python components, open **Terminal** and run:
-   ```bash
-   xattr -cr /path/to/GeForceNOWRichPresence
-   ```
-   *(Or type `xattr -cr ` and drag the extracted folder into Terminal)*.
-4. Launch the `GeForceNOWRichPresence` executable.
+1. In **About This Mac**, check the chip or processor. Download `GeForceNOWRichPresence-Darwin-arm64.zip` for Apple Silicon or `GeForceNOWRichPresence-Darwin-x86_64.zip` for Intel from Releases when available.
+2. Extract the ZIP, move `GeForceNOWRichPresence.app` to Applications, and open it from Finder. The icon appears in the menu bar.
+3. GeForce NOW window detection uses System Events. If prompted, allow the app in **System Settings → Privacy & Security → Automation** and enable it in **Accessibility**. macOS controls these permissions separately from app notarization.
+
+The old macOS archive requires a one-time manual upgrade to the `.app` package. If a release has no Darwin ZIP, its macOS build is available from source. GitHub Actions publishes the Darwin ZIPs to Releases once they have been signed and notarized.
 
 ### Linux
-1. Download the `GeForceNOWRichPresence-Linux.tar.gz` archive.
-2. Extract the files, mark the binary as executable (`chmod +x GeForceNOWRichPresence`), and run it.
+1. Download `GeForceNOWRichPresence-Linux-x64.tgz`, built on Ubuntu 24.04 for x86-64.
+2. Extract the archive and run `./GeForceNOWRichPresence` from the extracted directory. The desktop must support system tray icons.
+3. Automatic detection uses `xprop` (`x11-utils` on Ubuntu) with the official NVIDIA GeForce NOW client on X11. It also works with windows exposed to XWayland. Browser sessions and native Wayland windows are outside this detection path. [NVIDIA Linux client](https://www.nvidia.com/en-us/geforce-now/download/)
+
+### Keeping game selections when upgrading
+
+For the first upgrade from an older portable Windows, macOS, or Linux build, keep the old installation folder until you have moved its data. Copy `games_config_merged.json` and `games_config_merged_backup.json`, when present, from its `_internal/config` or `config` folder into `legacy_game_catalog` under the app's user data directory before starting the new version. The Windows installer handles this step for existing installed copies.
+
+| Platform | User data directory |
+| --- | --- |
+| Windows | `%APPDATA%\geforce_presence` |
+| macOS | `~/Library/Application Support/geforce_presence` |
+| Linux | `~/.config/geforce_presence` |
+
+After migration, the app reads and writes your selections in `game_mappings.json` in that directory. Updating the executable or bundled game catalog preserves this file.
+
+### Signing macOS builds in GitHub Actions
+
+Set the following repository Actions secrets to let the workflow sign and notarize macOS release assets. Export the Developer ID Application certificate together with its private key. [Apple notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution/)
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12` | Base64-encoded Developer ID Application `.p12` |
+| `MACOS_CERTIFICATE_PASSWORD` | Password used when exporting the `.p12` |
+| `MACOS_APPLE_ID` | Apple Account used for notarization |
+| `MACOS_TEAM_ID` | Apple Developer Team ID |
+| `MACOS_APP_PASSWORD` | App-specific password for that Apple Account |
+
+Run **Build and Release** from the Actions tab to generate CI artifacts and confirm the packaged apps start on both architectures. Without the signing certificate, the workflow keeps macOS ZIPs as CI artifacts and publishes the other platforms normally. Marking a version tag publishes the release artifacts.
 
 ---
 

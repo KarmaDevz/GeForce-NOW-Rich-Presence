@@ -8,21 +8,25 @@ on:
 
 jobs:
   build:
-    name: Build on ${{ matrix.os }}
+    name: Build on ${{ matrix.os }} (${{ matrix.architecture }})
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
         include:
           - os: windows-latest
-            artifact_name: GeForceNOWRichPresence-Windows.zip
-            asset_path: dist/GeForceNOWRichPresence-Windows.zip
-          - os: ubuntu-latest
-            artifact_name: GeForceNOWRichPresence-Linux.tar.gz
-            asset_path: dist/GeForceNOWRichPresence-Linux.tar.gz
-          - os: macos-latest
-            artifact_name: GeForceNOWRichPresence-macOS.zip
-            asset_path: dist/GeForceNOWRichPresence-macOS.zip
+            architecture: x64
+            artifact_name: GeForceNOWRichPresence-Portable-x64.zip
+          - os: ubuntu-24.04
+            architecture: x64
+            artifact_name: GeForceNOWRichPresence-Linux-x64.tgz
+          - os: macos-15
+            architecture: arm64
+            macos_target_arch: arm64
+            artifact_name: GeForceNOWRichPresence-Darwin-arm64.zip
+          - os: macos-15-intel
+            architecture: x64
+            macos_target_arch: x86_64
+            artifact_name: GeForceNOWRichPresence-Darwin-x86_64.zip
 
     steps:
       - name: Checkout repository
@@ -32,6 +36,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          architecture: ${{ matrix.architecture }}
           cache: "pip"
 
       - name: Sync version.py with git tag
@@ -49,59 +54,154 @@ jobs:
               print(f"Skipping version sync for ref: {ref} (Type: {ref_type})")
         shell: python
 
-      - name: Install dependencies
+      - name: Install Qt and virtual display dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libxcb-cursor0 libxcb-xinerama0 libxkbcommon-x11-0 xauth xvfb
+
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
+          python -m pip install --only-binary=PyQt5,PyQt5-Qt5 -r requirements.txt "PyQt5>=5.15.11,<5.16" "pyinstaller>=6.13,<7"
+          python -c "import platform; from PyQt5 import QtCore; print(platform.machine(), QtCore.QT_VERSION_STR)"
+
+      - name: Run Python tests (Windows)
+        if: runner.os == 'Windows'
+        run: python -m unittest discover -s tests
+
+      - name: Set up Developer ID signing (macOS)
+        if: runner.os == 'macOS'
+        id: macos_signing
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_APPLE_ID: ${{ secrets.MACOS_APPLE_ID }}
+          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+          MACOS_APP_PASSWORD: ${{ secrets.MACOS_APP_PASSWORD }}
+        run: |
+          if [[ -z "$MACOS_CERTIFICATE_P12" ]]; then
+            echo "::notice::Without a Developer ID certificate, this build will be uploaded as a CI artifact only."
+            exit 0
+          fi
+          : "${MACOS_CERTIFICATE_PASSWORD:?Missing certificate password}"
+          : "${MACOS_APPLE_ID:?Missing Apple ID}"
+          : "${MACOS_TEAM_ID:?Missing Apple Team ID}"
+          : "${MACOS_APP_PASSWORD:?Missing app-specific password}"
+
+          certificate="$RUNNER_TEMP/developer-id.p12"
+          keychain="$RUNNER_TEMP/geforce-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          trap 'rm -f "$certificate"' EXIT
+          printf %s "$MACOS_CERTIFICATE_P12" | base64 -D > "$certificate"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk -v team="($MACOS_TEAM_ID)" '/Developer ID Application:/ && index($0, team) {print $2; exit}')"
+          : "${identity:?No valid Developer ID Application identity for this team}"
+          echo "MACOS_CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
 
       - name: Build executable
+        env:
+          MACOS_TARGET_ARCH: ${{ matrix.macos_target_arch }}
         run: |
-          pyinstaller --clean --noconfirm GeForceNOWRichPresence.spec
+          python -m PyInstaller --clean --noconfirm GeForceNOWRichPresence.spec
 
       - name: Packaging - Windows
-        if: matrix.os == 'windows-latest'
+        if: runner.os == 'Windows'
+        env:
+          ASSET_NAME: ${{ matrix.artifact_name }}
         run: |
           # 1. Compress folder contents into a ZIP file for silent updates
           cd dist/GeForceNOWRichPresence
-          Compress-Archive -Path * -DestinationPath ../GeForceNOWRichPresence-Windows.zip
+          Compress-Archive -Path * -DestinationPath "../$env:ASSET_NAME"
           cd ../..
+          $unpacked = Join-Path $env:RUNNER_TEMP 'geforce-windows-smoke'
+          Expand-Archive "dist/$env:ASSET_NAME" -DestinationPath $unpacked
+          $smoke = Start-Process -FilePath "$unpacked/GeForceNOWRichPresence.exe" -ArgumentList '--smoke-test' -Wait -PassThru -WindowStyle Hidden
+          if ($smoke.ExitCode -ne 0) { throw "Packaged application exited with code $($smoke.ExitCode)" }
           # 2. Compile Inno Setup Installer
           cp LICENSE dist/GeForceNOWRichPresence/LICENSE.txt
           cp LICENCE_es dist/GeForceNOWRichPresence/LICENCE_es
           cp LICENCE_ru dist/GeForceNOWRichPresence/LICENCE_ru
           cp instalador.iss dist/GeForceNOWRichPresence/
-          $raw_ver = "${{ github.ref_name }}"
-          if ($raw_ver.StartsWith("v")) { $ver = $raw_ver.Substring(1) } else { $ver = $raw_ver }
+          $ver = python -c "from src.version import VERSION; print(VERSION.lstrip('v'))"
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /dAppVersion=$ver /Odist /FGeForcePresenceSetupv$ver dist/GeForceNOWRichPresence/instalador.iss
         shell: pwsh
 
       - name: Packaging - Linux
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
+        env:
+          ASSET_NAME: ${{ matrix.artifact_name }}
         run: |
-          cd dist/GeForceNOWRichPresence
-          tar -czf ../GeForceNOWRichPresence-Linux.tar.gz .
+          tar -czf "dist/$ASSET_NAME" -C dist/GeForceNOWRichPresence .
+          unpacked="$(mktemp -d)"
+          tar -xzf "dist/$ASSET_NAME" -C "$unpacked"
+          xvfb-run -a "$unpacked/GeForceNOWRichPresence" --smoke-test
         shell: bash
 
       - name: Packaging - macOS
-        if: matrix.os == 'macos-latest'
+        if: runner.os == 'macOS'
+        env:
+          ASSET_NAME: ${{ matrix.artifact_name }}
+          MACOS_TARGET_ARCH: ${{ matrix.macos_target_arch }}
+          MACOS_NOTARIZE: ${{ steps.macos_signing.outputs.enabled }}
+          MACOS_APPLE_ID: ${{ secrets.MACOS_APPLE_ID }}
+          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+          MACOS_APP_PASSWORD: ${{ secrets.MACOS_APP_PASSWORD }}
         run: |
-          cd dist/GeForceNOWRichPresence
-          zip -r ../GeForceNOWRichPresence-macOS.zip .
+          app="dist/GeForceNOWRichPresence.app"
+          archive="dist/$ASSET_NAME"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+          if [[ "$MACOS_NOTARIZE" == true ]]; then
+            xcrun notarytool submit "$archive" --wait --timeout 25m \
+              --apple-id "$MACOS_APPLE_ID" --team-id "$MACOS_TEAM_ID" --password "$MACOS_APP_PASSWORD"
+            xcrun stapler staple "$app"
+            rm "$archive"
+            ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+          fi
+
+          unpacked="$(mktemp -d)"
+          ditto -x -k "$archive" "$unpacked"
+          unpacked_app="$unpacked/GeForceNOWRichPresence.app"
+          executable="$unpacked_app/Contents/MacOS/GeForceNOWRichPresence"
+          lipo -verify_arch "$MACOS_TARGET_ARCH" "$executable"
+          codesign --verify --deep --strict "$unpacked_app"
+          if [[ "$MACOS_NOTARIZE" == true ]]; then
+            xcrun stapler validate "$unpacked_app"
+          fi
+          "$executable" --smoke-test
         shell: bash
 
-      - name: Upload artifact
+      - name: Upload release archive
+        if: runner.os != 'macOS' || steps.macos_signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_name }}
-          path: ${{ matrix.asset_path }}
+          name: release-${{ matrix.artifact_name }}
+          path: dist/${{ matrix.artifact_name }}
+          if-no-files-found: error
+
+      - name: Upload unsigned macOS archive for CI testing
+        if: runner.os == 'macOS' && steps.macos_signing.outputs.enabled != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-${{ matrix.artifact_name }}
+          path: dist/${{ matrix.artifact_name }}
+          if-no-files-found: error
 
       - name: Upload Installer Artifact (Windows only)
-        if: matrix.os == 'windows-latest'
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: GeForceNOWRichPresence-Installer
+          name: release-GeForceNOWRichPresence-Installer
           path: dist/GeForcePresenceSetupv*.exe
+          if-no-files-found: error
 
   release:
     name: Create GitHub Release
@@ -114,16 +214,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download all artifacts
+      - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: dist-artifacts
 
       - name: Flatten folder structure for release
         run: |
           mkdir release-assets
           find dist-artifacts/ -name "*.zip" -exec cp {} release-assets/ \;
-          find dist-artifacts/ -name "*.tar.gz" -exec cp {} release-assets/ \;
+          find dist-artifacts/ -name "*.tgz" -exec cp {} release-assets/ \;
           find dist-artifacts/ -name "*.exe" -exec cp {} release-assets/ \;
           ls -R release-assets
 
