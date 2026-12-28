@@ -320,3 +320,119 @@ class GameCorrectionDialog(MatchSelectionDialog):
         for widget in (self.search_entry, self.search_button, self.refresh_button):
             widget.setEnabled(True)
         self.search_entry.setFocus()
+
+
+class ExecutableSelectionDialog(QDialog):
+    """Permite elegir qué ejecutable de Discord usar cuando un juego tiene varios."""
+    def __init__(self, game_name, executables, parent=None, texts=None):
+        super().__init__(parent)
+        self.texts = TEXTS if texts is None else texts
+        self.executables = executables or []
+        self.selected_exe = None
+
+        self.setWindowTitle(f"Seleccionar ejecutable - {game_name}")
+        self.setWindowIcon(QIcon(str(ASSETS_DIR / "geforce.ico")))
+        self.setMinimumWidth(520)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
+        self.setStyleSheet(GAMING_STYLESHEET)
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(20, 20, 20, 15)
+        layout.setSpacing(12)
+
+        info_lbl = QLabel(
+            f"<b>{game_name}</b> tiene varios ejecutables registrados en Discord.<br>"
+            "El primero suele ser el recomendado (no launcher). Si Discord no detecta la Quest, prueba otro:"
+        )
+        info_lbl.setWordWrap(True)
+        layout.addWidget(info_lbl)
+
+        from PyQt5.QtWidgets import QTableWidget, QTableWidgetItem, QAbstractItemView, QHeaderView
+
+        self.table = QTableWidget(len(self.executables), 3)
+        self.table.setHorizontalHeaderLabels(["Ejecutable", "OS", "Tipo"])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.table.setStyleSheet(GAMING_STYLESHEET + """
+            QTableWidget {
+                background: #131416;
+                border: 1px solid #1f2428;
+                border-radius: 8px;
+                color: #cfcfcf;
+                gridline-color: #2c2f33;
+            }
+            QHeaderView::section {
+                background-color: #1a1b1d;
+                color: #ffffff;
+                font-weight: bold;
+                padding: 4px;
+                border: 1px solid #2c2f33;
+            }
+            QTableWidget::item {
+                padding: 4px;
+            }
+            QTableWidget::item:selected {
+                background-color: #00e676;
+                color: #0e0f11;
+                font-weight: bold;
+            }
+        """)
+
+        for row, exe_info in enumerate(self.executables):
+            if isinstance(exe_info, dict):
+                exe_name = exe_info.get("name", "")
+                exe_os = exe_info.get("os", "")
+                is_launcher = bool(exe_info.get("is_launcher", False))
+            else:
+                exe_name = str(exe_info)
+                exe_os = ""
+                is_launcher = False
+
+            name_item = QTableWidgetItem(exe_name)
+            os_item = QTableWidgetItem(exe_os)
+            os_item.setTextAlignment(Qt.AlignCenter)
+            type_item = QTableWidgetItem("Launcher" if is_launcher else "Juego")
+            type_item.setTextAlignment(Qt.AlignCenter)
+
+            self.table.setItem(row, 0, name_item)
+            self.table.setItem(row, 1, os_item)
+            self.table.setItem(row, 2, type_item)
+
+        if self.executables:
+            self.table.selectRow(0)
+
+        self.table.cellDoubleClicked.connect(lambda _r, _c: self.on_confirm())
+        layout.addWidget(self.table)
+
+        btn_layout = QHBoxLayout()
+        confirm_btn = QPushButton(self.texts.get("confirm", "Confirm"))
+        confirm_btn.setDefault(True)
+        confirm_btn.clicked.connect(self.on_confirm)
+
+        cancel_btn = QPushButton(self.texts.get("cancel", "Cancel"))
+        cancel_btn.setObjectName("secondary")
+        cancel_btn.clicked.connect(self.reject)
+
+        btn_layout.addWidget(confirm_btn)
+        btn_layout.addWidget(cancel_btn)
+        layout.addLayout(btn_layout)
+
+        self.setLayout(layout)
+
+    def on_confirm(self):
+        row = self.table.currentRow()
+        if 0 <= row < len(self.executables):
+            item = self.executables[row]
+            self.selected_exe = item.get("name") if isinstance(item, dict) else str(item)
+            self.accept()
+        else:
+            GamingMessageBox.show_warning(
+                self,
+                self.texts.get("selection_required", "Selection required"),
+                self.texts.get("selection_required_msg", "Please select an option from the list.")
+            )

@@ -503,40 +503,102 @@ class PresenceManager(QObject):
             self.fake_proc = None
             self.fake_exec_path = None
 
-    def launch_quest_game(self, game_name: str, executable_path: str = None):
+    def _prepare_macos_app_bundle(self, app_bundle_path: Path, display_name: str, dumb_path: Path) -> bool:
+        """
+        Prepara un .app bundle en macOS con Info.plist y nombre de binario
+        dinámicos para que Discord detecte correctamente el juego.
+        """
+        if app_bundle_path.exists():
+            shutil.rmtree(app_bundle_path)
+
+        app_bundle_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(dumb_path, app_bundle_path)
+
+        binary_name = app_bundle_path.name[:-4] if app_bundle_path.name.lower().endswith(".app") else app_bundle_path.name
+        macos_dir = app_bundle_path / "Contents" / "MacOS"
+        macos_dir.mkdir(parents=True, exist_ok=True)
+
+        # Renombrar el binario interno si no coincide con el nombre esperado por el bundle
+        target_bin = macos_dir / binary_name
+        if not target_bin.exists():
+            existing_bins = [p for p in macos_dir.iterdir() if p.is_file()]
+            if existing_bins:
+                shutil.move(str(existing_bins[0]), str(target_bin))
+                try:
+                    os.chmod(target_bin, 0o755)
+                except Exception:
+                    pass
+
+        safe_display = (display_name or binary_name).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        safe_binary = binary_name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        info_plist = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>{safe_display}</string>
+    <key>CFBundleExecutable</key>
+    <string>{safe_binary}</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.karmadevz.geforcenow.dummy</string>
+    <key>CFBundleName</key>
+    <string>{safe_display}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+</dict>
+</plist>
+"""
+        try:
+            (app_bundle_path / "Contents" / "Info.plist").write_text(info_plist, encoding="utf-8")
+        except Exception as e:
+            logger.debug(f"No se pudo escribir Info.plist dinámico: {e}")
+
+        return True
+
+    def launch_quest_game(self, game_name: str, executable_path: str = None, app_id: str = None):
         """
         Lanza un juego en 'Quest Mode', permitiendo múltiples instancias.
-        Copia dumb.exe con un nombre único para que aparezca distinto (opcional) 
-        o simplemente corre múltiples procesos.
+        Aísla cada juego en %TEMP%/discord_quests/<app_id o safe_name>/<subruta_exe>
+        y pasa --title al dummy ejecutable para detección fiable en Discord.
         """
         try:
             import re
             safe_name = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', game_name)
+            folder_key = re.sub(r'[^a-zA-Z0-9_\-]', '', str(app_id)) if app_id else safe_name
+            if not folder_key:
+                folder_key = safe_name or "quest_game"
             
             temp_dir = Path(tempfile.gettempdir()) / "discord_quests"
             temp_dir.mkdir(parents=True, exist_ok=True)
             
-            # Create a unique executable for this game to avoid conflicts and maybe help identification?
-            # Actually, simply running dumb.exe multiple times might work if we don't lock it?
-            # But Windows locks running executables. So we need separate copies if we want them to run simultaneously from same file?
-            # No, multiple processes can run the same EXE. But `launch_fake_executable` tries to delete/overwrite.
-            # So here we should use a unique name per game to avoid collisions with the "main" fake game.
-            
-            unique_subdir = temp_dir / safe_name
+            unique_subdir = temp_dir / folder_key
             unique_subdir.mkdir(parents=True, exist_ok=True)
             
-            # Use the provided executable path (which might be e.g. "bin/win64/game.exe")
-            # We need to recreate the structure inside unique_subdir if it has parents
-            target_exe_name = executable_path if executable_path else f"{safe_name}.exe"
-            
-            if IS_MACOS:
-                if not target_exe_name.endswith(".app"):
-                     target_exe_name += ".app"
-            else:
-                if not target_exe_name.lower().endswith(".exe"):
-                    target_exe_name += ".exe"
+            raw_exe_name = executable_path if executable_path else f"{safe_name}.exe"
+            rel_exe_path = self._sanitize_relative_exe_path(raw_exe_name)
+            if rel_exe_path is None:
+                logger.warning(f"⚠️ Ruta de ejecutable inválida '{raw_exe_name}', usando nombre seguro.")
+                rel_exe_path = Path(f"{safe_name}.exe")
 
-            exec_full_path = unique_subdir / target_exe_name
+            rel_exe_str = str(rel_exe_path)
+            if IS_MACOS:
+                if not rel_exe_str.lower().endswith(".app"):
+                    rel_exe_path = rel_exe_path.with_name(rel_exe_path.name + ".app")
+            elif IS_WINDOWS:
+                if not rel_exe_str.lower().endswith(".exe"):
+                    rel_exe_path = rel_exe_path.with_name(rel_exe_path.name + ".exe")
+
+            exec_full_path = unique_subdir / rel_exe_path
+
+            # Evitar duplicar exactamente la misma Quest si ya está corriendo
+            for gid, data in self.active_quests.items():
+                if not data.get("finished") and str(data.get("exec_path", "")).lower() == str(exec_full_path).lower():
+                    logger.info(f"ℹ️ Quest ya activa para {game_name} ({rel_exe_path}), manteniendo instancia actual.")
+                    return gid
             
             # Prepare executable
             if IS_MACOS:
@@ -544,25 +606,17 @@ class PresenceManager(QObject):
                  if not dumb_path.exists():
                      logger.warning("⚠️ dumb.app no encontrado en tools/ (no compilado aún). Se omitirá la Quest en macOS.")
                      return None
-                 
-                 if exec_full_path.exists():
-                     shutil.rmtree(exec_full_path)
-                 
-                 exec_full_path.parent.mkdir(parents=True, exist_ok=True)
-                 shutil.copytree(dumb_path, exec_full_path)
+                 self._prepare_macos_app_bundle(exec_full_path, game_name, dumb_path)
             else:
                  dumb_path = BASE_DIR / "tools" / "dumb.exe"
                  if not dumb_path.exists():
                      logger.error(f"❌ dumb.exe no encontrado en {dumb_path}")
                      return None
 
-                 # We copy it every time to ensure clean state? Or check existence?
-                 # If we update dumb.exe we want new one.
                  if exec_full_path.exists():
                      try:
-                         # Try to remove if exists 
                          os.remove(exec_full_path)
-                     except:
+                     except Exception:
                          pass
                  
                  exec_full_path.parent.mkdir(parents=True, exist_ok=True)
@@ -570,41 +624,28 @@ class PresenceManager(QObject):
                  if not exec_full_path.exists():
                      shutil.copy2(dumb_path, exec_full_path)
 
-            # Check if already running for this game?
-            # We track in self.active_quests
-            for gid, data in self.active_quests.items():
-                if data.get('name') == game_name and not data.get('finished'):
-                    logger.info(f"Quest ya activa para {game_name}, reiniciando timer?")
-                    # Optional: Restart timer or ignore?
-                    # Let's ignore for now or maybe duplicate?
-                    # "poner multiples juegos" -> implies different games.
-                    pass
-
             # Launch
             logger.info(f"🚀 Iniciando Quest Game: {game_name} ({exec_full_path})")
             
             proc = None
             if IS_MACOS:
-                proc = subprocess.Popen(["open", "-n", "-a", str(exec_full_path)])
-                # On MacOS `open` returns immediately and doesn't give us the PID of the app easily.
-                # `launch_fake_executable` stores `proc` but `open` process exits.
-                # Identifying the process on Mac for kill is harder.
-                # For now let's focus on Windows/Linux or assume we can find it by name.
+                proc = subprocess.Popen(["open", "-n", "-g", "-a", str(exec_full_path), "--args", "--title", game_name])
             else:
-                proc = subprocess.Popen([str(exec_full_path)], cwd=str(exec_full_path.parent))
+                proc = subprocess.Popen([str(exec_full_path), "--title", game_name], cwd=str(exec_full_path.parent))
                 self._rename_process_windows(proc.pid, game_name)
             
             # Store in active quests
-            # Use timestamp as ID or something unique
-            game_id = f"{game_name}_{int(time.time())}"
+            game_id = f"{folder_key}_{int(time.time())}"
             self.active_quests[game_id] = {
                 "name": game_name,
+                "app_id": app_id,
                 "proc": proc,
                 "exec_path": exec_full_path,
+                "exec_rel_path": str(rel_exe_path).replace("\\", "/"),
                 "start_time": time.time(),
                 "finished": False
             }
-            logger.info(f"✅ Quest iniciada: {game_name} (id={game_id})")
+            logger.info(f"✅ Quest iniciada: {game_name} (id={game_id}, exe={rel_exe_path})")
             return game_id
 
         except Exception as e:
@@ -693,42 +734,35 @@ class PresenceManager(QObject):
             temp_dir = Path(tempfile.gettempdir()) / "discord_fake_game"
             
             if IS_MACOS:
-                # On macOS, executable_path might be "Something.app"
-                # We expect the user to have placed the .app in tools/ or we use a generic one?
-                # The user said: "el fake exe ya lo compilé en mac y ahora es .app"
-                # Let's assume we have a "dumb.app" in tools/ similar to "dumb.exe"
+                rel_exe_path = self._sanitize_relative_exe_path(executable_path)
+                app_name = rel_exe_path.name if rel_exe_path else "FakeGame.app"
+                if not app_name.lower().endswith(".app"):
+                    app_name = f"{app_name}.app"
                 
-                app_name = Path(executable_path).name
-                if not app_name.endswith(".app"):
-                    # If discord asks for "game.exe", we might want to map it to "game.app" or just use a generic "FakeGame.app"
-                    # For simplicity, let's copy our generic dumb.app to "FakeGame.app"
-                    app_name = "FakeGame.app"
-                
-                exec_full_path = temp_dir / app_name
-                
-                # Clean previous if exists
-                if exec_full_path.exists():
-                    shutil.rmtree(exec_full_path)
-                
-                exec_full_path.parent.mkdir(parents=True, exist_ok=True)
+                exec_full_path = temp_dir / (rel_exe_path.parent if rel_exe_path else Path(".")) / app_name
                 
                 dumb_path = BASE_DIR / "tools" / "dumb.app"
                 if not dumb_path.exists():
                      logger.warning("⚠️ dumb.app no encontrado en tools/ (no compilado aún). Se omitirá iniciar el ejecutable falso en macOS.")
                      return
  
-                # Copy .app bundle
-                shutil.copytree(dumb_path, exec_full_path)
+                self._prepare_macos_app_bundle(exec_full_path, game_name or app_name, dumb_path)
                 
                 logger.info(f"🚀 Ejecutando fake app: {exec_full_path}")
-                # Open the app using 'open' command
-                proc = subprocess.Popen(["open", "-n", "-a", str(exec_full_path)])
+                cmd = ["open", "-n", "-g", "-a", str(exec_full_path)]
+                if game_name:
+                    cmd.extend(["--args", "--title", game_name])
+                proc = subprocess.Popen(cmd)
                 self.fake_proc = proc
                 self.fake_exec_path = exec_full_path
                 
             else:
                 # Windows and Linux logic
-                exec_full_path = temp_dir / executable_path
+                rel_exe_path = self._sanitize_relative_exe_path(executable_path)
+                if rel_exe_path is None:
+                    logger.error(f"❌ Ruta de ejecutable inválida: {executable_path}")
+                    return
+                exec_full_path = temp_dir / rel_exe_path
                 exec_full_path.parent.mkdir(parents=True, exist_ok=True)
 
                 if self.fake_exec_path == exec_full_path and self.fake_proc and self.fake_proc.poll() is None:
@@ -745,7 +779,10 @@ class PresenceManager(QObject):
                         logger.error(f"❌ El archivo {exec_full_path} sigue bloqueado por otro proceso")
                         return
                 logger.info(f"🚀 Ejecutando ejecutable falso: {exec_full_path}")
-                proc = subprocess.Popen([str(exec_full_path)], cwd=str(exec_full_path.parent))
+                cmd = [str(exec_full_path)]
+                if game_name:
+                    cmd.extend(["--title", game_name])
+                proc = subprocess.Popen(cmd, cwd=str(exec_full_path.parent))
                 self.fake_proc = proc
                 self.fake_exec_path = exec_full_path
                 if game_name:
@@ -920,6 +957,81 @@ class PresenceManager(QObject):
             self.download_progress.emit(-1, -1)
         return []
 
+    _IGNORED_SEARCH_SYMBOLS_RE = re.compile(r'[\u00A9\u2122\u00AE]')
+    _ILLEGAL_PATH_CHARS = set('<>:"|?*')
+
+    @classmethod
+    def _clean_search_text(cls, text: str) -> str:
+        if not text:
+            return ""
+        return cls._IGNORED_SEARCH_SYMBOLS_RE.sub("", text).strip().lower()
+
+    @classmethod
+    def _is_valid_executable_path(cls, exe_name: str) -> bool:
+        if not exe_name or not isinstance(exe_name, str):
+            return False
+        if any(ch in cls._ILLEGAL_PATH_CHARS for ch in exe_name):
+            return False
+        parts = [p for p in re.split(r'[\\/]+', exe_name) if p]
+        if not parts or any(p in ('.', '..') for p in parts):
+            return False
+        return True
+
+    @classmethod
+    def _sanitize_relative_exe_path(cls, exe_name: str) -> Optional[Path]:
+        if not cls._is_valid_executable_path(exe_name):
+            return None
+        parts = [p for p in re.split(r'[\\/]+', exe_name) if p]
+        return Path(*parts)
+
+    @classmethod
+    def _get_platform_executables(cls, app: dict) -> list:
+        """
+        Devuelve todos los ejecutables válidos para la plataforma actual,
+        priorizando ejecutables reales (is_launcher=False) y versiones estables
+        por encima de launchers, betas o PTR.
+        """
+        raw_exes = app.get("executables", []) or []
+        valid_all = []
+        seen = set()
+
+        for e in raw_exes:
+            e_name = (e.get("name") or "").strip()
+            e_os = (e.get("os") or "").lower()
+            if not cls._is_valid_executable_path(e_name):
+                continue
+            key = (e_name.lower(), e_os)
+            if key in seen:
+                continue
+            seen.add(key)
+            valid_all.append({
+                "name": e_name,
+                "os": e_os,
+                "is_launcher": bool(e.get("is_launcher", False)),
+            })
+
+        if IS_WINDOWS:
+            platform_exes = [e for e in valid_all if e["os"] == "win32"]
+        elif IS_MACOS:
+            platform_exes = [e for e in valid_all if e["os"] in ("macos", "darwin")]
+            if not platform_exes:
+                platform_exes = [e for e in valid_all if e["os"] == "win32"]
+        elif IS_LINUX:
+            platform_exes = [e for e in valid_all if e["os"] == "linux"]
+            if not platform_exes:
+                platform_exes = [e for e in valid_all if e["os"] == "win32"]
+        else:
+            platform_exes = valid_all
+
+        def sort_key(item):
+            low = item["name"].lower()
+            is_launcher = 1 if item["is_launcher"] else 0
+            is_test_branch = 1 if any(tag in low for tag in ("_ptr_", "_beta_", "ptr/", "beta/", "test")) else 0
+            return (is_launcher, is_test_branch, len(item["name"]))
+
+        platform_exes.sort(key=sort_key)
+        return platform_exes
+
     def _get_normalized_apps(self):
         apps = self._fetch_discord_apps_cached()
         if not apps:
@@ -938,12 +1050,19 @@ class PresenceManager(QObject):
                 for app in apps:
                     name = app.get("name", "") or ""
                     aliases = app.get("aliases", []) or []
-                    n_name = name.lower()
-                    n_aliases = [a.lower() for a in aliases if a]
+                    exes = app.get("executables", []) or []
+                    n_name = self._clean_search_text(name)
+                    n_aliases = [self._clean_search_text(a) for a in aliases if a]
+                    n_exes = [
+                        (e.get("name") or "").lower()
+                        for e in exes
+                        if isinstance(e, dict) and e.get("name")
+                    ]
                     norm.append({
                         "original": app,
                         "n_name": n_name,
-                        "n_aliases": n_aliases
+                        "n_aliases": n_aliases,
+                        "n_exes": n_exes,
                     })
                 self._cached_apps_normalized = norm
                 self._last_apps_ts = ts
@@ -1003,9 +1122,11 @@ class PresenceManager(QObject):
 
         return base_score
 
-    def _cheap_prefilter(self, gnl, n_name, n_aliases):
+    def _cheap_prefilter(self, gnl, n_name, n_aliases, n_exes=None):
         # fast substring check (cheap)
         if gnl in n_name or any(gnl in a for a in n_aliases):
+            return True
+        if n_exes and any(gnl in ex for ex in n_exes):
             return True
         # token intersection (cheap)
         tokens = set(gnl.split())
@@ -1017,7 +1138,9 @@ class PresenceManager(QObject):
         if not game_name:
             return []
 
-        normalized_name = game_name.lower()
+        normalized_name = self._clean_search_text(game_name)
+        if not normalized_name:
+            return []
         cache_key = (normalized_name, max_candidates)
         with self._match_cache_lock:
             if cache_key in self._match_cache:
@@ -1037,12 +1160,13 @@ class PresenceManager(QObject):
             app = item["original"]
             n_name = item["n_name"]
             n_aliases = item["n_aliases"]
+            n_exes = item.get("n_exes", [])
 
             # cheap prefilter (safe: guard against missing attribute)
             _prefilter = getattr(self, "_cheap_prefilter", None)
             if _prefilter is not None:
                 try:
-                    if not _prefilter(gnl, n_name, n_aliases):
+                    if not _prefilter(gnl, n_name, n_aliases, n_exes):
                         continue
                 except Exception as _e:
                     logger.debug(f"⚠️ _cheap_prefilter falló: {_e} — ignorando filtro barato y continuando.")
@@ -1058,7 +1182,11 @@ class PresenceManager(QObject):
                         best_alias_score = s
                 score_alias = best_alias_score
 
-            score = max(score_name, score_alias)
+            score_exe = 0.0
+            if n_exes and any(gnl in ex for ex in n_exes):
+                score_exe = 0.72
+
+            score = max(score_name, score_alias, score_exe)
             if score > 0.35:
                 self._add_candidate(candidates, app, score)
 
@@ -1068,43 +1196,19 @@ class PresenceManager(QObject):
         with self._match_cache_lock:
             # guarda solo top-N para evitar crecimiento infinito
             self._match_cache[cache_key] = result
-            # opcional: if len(self._match_cache) > 2000: clear or pop oldest -> implement LRU if needed
 
         return result
 
 
     def _add_candidate(self, candidates, app, score):
-        exe = None
-        
-        for e in app.get("executables", []) or []:
-            e_os = e.get("os")
-            e_name = e.get("name")
-            
-            if IS_WINDOWS:
-                if e_os == "win32" and e_name:
-                    exe = e_name
-                    break
-            elif IS_MACOS:
-                if e_os in ["macos", "darwin"] and e_name:
-                    exe = e_name
-                    break
-            elif IS_LINUX:
-                if e_os == "linux" and e_name:
-                    exe = e_name
-                    break
-        
-        # Fallback check for macOS if no mac exe found (sometimes they are listed as win32 but usable via Wine/Crossover?)
-        # Or maybe the user logic intended to grab win32 exe name as fallback?
-        if not exe and IS_MACOS:
-             for e in app.get("executables", []) or []:
-                if e.get("os") == "win32" and e.get("name"):
-                    exe = e.get("name")
-                    break
+        platform_exes = self._get_platform_executables(app)
+        exe = platform_exes[0]["name"] if platform_exes else None
 
         candidates.append({
             "name": app.get("name", ""),
             "id": app.get("id"),
             "exe": exe,
+            "executables": platform_exes,
             "score": score,
             "aliases": app.get("aliases", [])
         })

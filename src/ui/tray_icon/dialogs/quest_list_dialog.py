@@ -138,6 +138,14 @@ class QuestListDialog(QDialog):
             header_layout.addWidget(btn_stop)
             
             layout.addLayout(header_layout)
+
+            exec_rel = data.get("exec_rel_path")
+            if exec_rel:
+                exe_lbl = QLabel(f"📦 {exec_rel}")
+                exe_lbl.setStyleSheet("color: #99aab5; font-size: 11px;")
+                exe_lbl.setWordWrap(True)
+                layout.addWidget(exe_lbl)
+
             layout.addSpacing(4)
 
             # Progress status

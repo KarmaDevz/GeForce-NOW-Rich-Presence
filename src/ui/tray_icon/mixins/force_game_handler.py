@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from PyQt5.QtWidgets import QDialog, QSystemTrayIcon, QApplication
 from src.core.utils import get_lang_from_registry, load_locale
-from ..dialogs import QuestListDialog, AskGameDialog, MatchSelectionDialog
+from ..dialogs import QuestListDialog, AskGameDialog, MatchSelectionDialog, ExecutableSelectionDialog
 
 try:
     LANG = get_lang_from_registry()
@@ -136,20 +136,38 @@ class ForceGameHandlerMixin(Base):
 
     def apply_quest_game(self, match):
         name = match["name"]
+        app_id = match.get("id")
         
-        # Resolve exe: Discord match -> Local database config -> Generic fallback
+        # Si el juego tiene múltiples ejecutables registrados en Discord, permitir elegir cuál lanzar
+        executables = match.get("executables") or []
+        if not executables and app_id:
+            # Si vino del catálogo local, intentar recuperar lista de ejecutables desde el caché de Discord
+            for item in self.pm._get_normalized_apps():
+                if str(item["original"].get("id")) == str(app_id):
+                    executables = self.pm._get_platform_executables(item["original"])
+                    break
+
         exe = match.get("exe")
+        if len(executables) > 1:
+            exe_dlg = ExecutableSelectionDialog(name, executables)
+            if exe_dlg.exec_() == QDialog.Accepted and exe_dlg.selected_exe:
+                exe = exe_dlg.selected_exe
+            else:
+                return
+
         if not exe:
             local_entry = (self.pm.games_map or {}).get(name) or {}
             exe = local_entry.get("executable_path")
         if not exe:
             exe = f"{name}.exe"
         
-        # Save cache
-        self.pm._apply_discord_match(name, match)
+        # Save cache with selected exe
+        match_to_save = dict(match)
+        match_to_save["exe"] = exe
+        self.pm._apply_discord_match(name, match_to_save)
         
-        # Launch using PM
-        self.pm.launch_quest_game(name, exe)
+        # Launch using PM with app_id for clean isolation
+        self.pm.launch_quest_game(name, exe, app_id=app_id)
 
     def process_force_game(self, game_name):
         gm = self.pm.games_map or {}
