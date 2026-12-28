@@ -191,5 +191,10 @@
     "update_list": "Actualizar base de datos de juegos",
     "downloading": "Descargando...",
     "updated_success": "¡Base de datos actualizada!",
-    "update_error": "Error al actualizar"
+    "update_error": "Error al actualizar",
+    "tray_quest_active": "Modo Misiones ({count})...",
+    "quest_game_prompt": "Nombre del juego para Quest:",
+    "quest_empty": "No hay juegos activos en modo Quest.",
+    "quest_status_stopped": "Estado: Detenido",
+    "quest_time_remaining": "⏱️ Tiempo restante: {mins:02d}:{secs:02d}"
 }

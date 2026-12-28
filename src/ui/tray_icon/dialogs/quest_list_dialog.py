@@ -1,7 +1,7 @@
 import os
 import time
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QLabel, QPushButton, QListWidget, 
-                             QHBoxLayout, QWidget, QProgressBar, QListWidgetItem, QApplication)
+                             QHBoxLayout, QWidget, QProgressBar, QListWidgetItem)
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QIcon
 
@@ -66,33 +66,10 @@ class QuestListDialog(QDialog):
         self.refresh_list()
         
     def on_add_game(self):
-        dlg = AskGameDialog(parent=self, message="Nombre del juego para Quest:")
+        dlg = AskGameDialog(parent=self, message=TEXTS.get("quest_game_prompt", "Nombre del juego para Quest:"))
         dlg.quest_mode_btn.hide() # Force quest mode if adding from here
-        
-        def on_update_list():
-            dlg.set_updating(True)
-            QApplication.processEvents()
+        dlg.bind_discord_update(self.pm)
 
-            def on_progress(cur, tot):
-                dlg.update_download_progress(cur, tot)
-                QApplication.processEvents()
-
-            self.pm.download_progress.connect(on_progress)
-            try:
-                apps = self.pm._fetch_discord_apps_cached(force_download=True)
-            finally:
-                try:
-                    self.pm.download_progress.disconnect(on_progress)
-                except Exception:
-                    pass
-
-            if apps:
-                dlg.set_update_result(True, len(apps))
-            else:
-                dlg.set_update_result(False)
-
-        dlg.update_list_requested.connect(on_update_list)
-        
         if dlg.exec_() == QDialog.Accepted:
             game_name = dlg.get_game_name()
             if game_name:
@@ -107,7 +84,7 @@ class QuestListDialog(QDialog):
         
         quests = getattr(self.pm, "active_quests", {})
         if not quests:
-            self.list_widget.addItem("No hay juegos activos en modo Quest.")
+            self.list_widget.addItem(TEXTS.get("quest_empty", "No hay juegos activos en modo Quest."))
             return
         
         sorted_quests = sorted(quests.items(), key=lambda x: x[1]['start_time'])
@@ -172,12 +149,14 @@ class QuestListDialog(QDialog):
             """)
             
             if data.get('finished', False):
-                status_text = "Estado: Detenido"
+                status_text = TEXTS.get("quest_status_stopped", "Estado: Detenido")
                 progress.setValue(0)
             else:
                 mins = int(remaining // 60)
                 secs = int(remaining % 60)
-                status_text = f"⏱️ Tiempo restante: {mins:02d}:{secs:02d}"
+                status_text = TEXTS.get("quest_time_remaining", "⏱️ Tiempo restante: {mins:02d}:{secs:02d}").format(
+                    mins=mins, secs=secs
+                )
                 
             status_lbl = QLabel(status_text)
             status_lbl.setStyleSheet("color: #dcddde; font-size: 13px; font-weight: 500; padding-top: 2px;")

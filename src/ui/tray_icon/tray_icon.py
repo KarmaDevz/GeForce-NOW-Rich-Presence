@@ -180,9 +180,18 @@ class SystemTrayIcon(QSystemTrayIcon,
             header = self.menu.addAction(TEXTS.get("tray_sec_quick_action", "Acción Rápida").upper())
             header.setEnabled(False)
         
-        # 1.1 Force Game
-        if IS_WINDOWS:
+        # 1.1 Force Game / Quest Mode (cross-platform)
+        active_quests = getattr(self.pm, "active_quests", None)
+        if active_quests:
+            force_text = TEXTS.get("tray_quest_active", "Modo Misiones ({count})...").format(count=len(active_quests))
+        elif self.pm.forced_game:
+            force_text = TEXTS.get("tray_stop_forced_game", "Detener forzado: {game_name}").format(
+                game_name=self.pm.forced_game.get("name", "Unknown")
+            )
+        else:
             force_text = TEXTS.get("tray_force_game", "Forzar juego...")
+
+        if IS_WINDOWS:
             force_action = CustomMenuItemAction(force_text, "crosshair.svg", parent=self.menu)
             force_action.triggered.connect(self.toggle_force_game)
             self.menu.addAction(force_action)
@@ -198,6 +207,12 @@ class SystemTrayIcon(QSystemTrayIcon,
             open_discord_action = CustomMenuItemAction(open_discord_text, "discord-color.svg", parent=self.menu)
             open_discord_action.triggered.connect(self.open_discord)
             self.menu.addAction(open_discord_action)
+        else:
+            force_action = self.menu.addAction(force_text)
+            path = ASSETS_DIR / "iconos" / "crosshair.svg"
+            if path.exists():
+                force_action.setIcon(QIcon(str(path)))
+            force_action.triggered.connect(self.toggle_force_game)
         
         # 1.4 Get Steam cookie
         cookie_text = TEXTS.get("tray_get_cookie", "Obtener cookie de Steam")

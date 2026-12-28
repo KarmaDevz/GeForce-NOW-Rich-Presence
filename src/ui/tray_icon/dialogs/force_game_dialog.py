@@ -21,11 +21,17 @@ except Exception:
 class AskGameDialog(QDialog):
     quest_mode_requested = pyqtSignal()
     update_list_requested = pyqtSignal()
+    _dl_progress = pyqtSignal(int, int)
+    _dl_done = pyqtSignal(bool, int)
 
     def __init__(self, parent=None, title=TEXTS.get("force_game", "Force Game"),
                  message=TEXTS.get("game_name", "GAME NAME:")):
         super().__init__(parent)
         self.texts = TEXTS
+        self._closed = False
+        self._is_updating = False
+        self._bound_pm = None
+        self._update_callback = None
 
         self.setWindowTitle(title)
         self.setWindowIcon(QIcon(str(ASSETS_DIR / "geforce.ico")))
@@ -83,6 +89,19 @@ class AskGameDialog(QDialog):
         layout.addLayout(btn_layout)
         self.setLayout(layout)
 
+        self._dl_progress.connect(self.update_download_progress)
+        self._dl_done.connect(self._on_async_update_done)
+
+    def done(self, result):
+        self._closed = True
+        if self._bound_pm is not None:
+            self._bound_pm._suppress_download_dialog = False
+            try:
+                self._bound_pm.download_progress.disconnect(self._forward_pm_progress)
+            except Exception:
+                pass
+        super().done(result)
+
     def get_game_name(self):
         return self.entry.text()
 
@@ -95,6 +114,57 @@ class AskGameDialog(QDialog):
     def on_update_list_clicked(self):
         self.update_list_requested.emit()
 
+    def _forward_pm_progress(self, current: int, total: int):
+        if self._closed:
+            return
+        try:
+            self._dl_progress.emit(current, total)
+        except RuntimeError:
+            pass
+
+    def bind_discord_update(self, presence_manager, on_finished=None):
+        """Conecta la actualización del catálogo de Discord en segundo plano sin bloquear la UI."""
+        self._bound_pm = presence_manager
+        self._update_callback = on_finished
+
+        def start_async_update():
+            if self._is_updating or self._closed:
+                return
+            self._is_updating = True
+            self.set_updating(True)
+            presence_manager._suppress_download_dialog = True
+            presence_manager.download_progress.connect(self._forward_pm_progress)
+
+            def worker():
+                apps = None
+                try:
+                    apps = presence_manager._fetch_discord_apps_cached(force_download=True)
+                except Exception as exc:
+                    logger.error(f"Error actualizando lista de Discord: {exc}")
+                finally:
+                    presence_manager._suppress_download_dialog = False
+                    try:
+                        presence_manager.download_progress.disconnect(self._forward_pm_progress)
+                    except Exception:
+                        pass
+                if not self._closed:
+                    try:
+                        self._dl_done.emit(bool(apps), len(apps) if apps else 0)
+                    except RuntimeError:
+                        pass
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        self.update_list_requested.connect(start_async_update)
+
+    def _on_async_update_done(self, success: bool, count: int):
+        self._is_updating = False
+        if self._closed:
+            return
+        self.set_update_result(success, count)
+        if callable(self._update_callback):
+            self._update_callback(success, count)
+
     def set_updating(self, is_updating: bool):
         if is_updating:
             self.update_list_btn.setEnabled(False)
@@ -105,6 +175,8 @@ class AskGameDialog(QDialog):
             self.update_list_btn.setText(self.orig_update_text)
 
     def update_download_progress(self, current: int, total: int):
+        if current == -1 and total == -1:
+            return
         downloading_str = self.texts.get("downloading", "Descargando...")
         if total > 0 and current > 0:
             def fmt(sz):
@@ -114,6 +186,10 @@ class AskGameDialog(QDialog):
             self.update_list_btn.setText(f" {downloading_str} ({fmt(current)} / {fmt(total)})")
         else:
             self.update_list_btn.setText(f" {downloading_str}")
+
+    def _reset_update_btn_text(self):
+        if not self._closed and not self._is_updating:
+            self.update_list_btn.setText(self.orig_update_text)
 
     def set_update_result(self, success: bool, count: int = 0):
         self.update_list_btn.setEnabled(True)
@@ -125,7 +201,7 @@ class AskGameDialog(QDialog):
             err_text = self.texts.get("update_error", "Error al actualizar")
             self.update_list_btn.setText(f"❌ {err_text}")
 
-        QTimer.singleShot(4000, lambda: self.update_list_btn.setText(self.orig_update_text))
+        QTimer.singleShot(4000, self._reset_update_btn_text)
 
 
 class MatchSelectionDialog(QDialog):

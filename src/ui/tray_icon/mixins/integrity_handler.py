@@ -147,6 +147,8 @@ class IntegrityHandlerMixin(Base):
 
     def on_download_progress(self, current, total):
         try:
+            if getattr(getattr(self, "pm", None), "_suppress_download_dialog", False):
+                return
             if current == -1 and total == -1:
                 dlg = getattr(self, '_download_progress_dlg', None)
                 if dlg:

@@ -191,5 +191,10 @@
     "update_list": "Обновить базу данных игр",
     "downloading": "Скачивание...",
     "updated_success": "База данных обновлена!",
-    "update_error": "Ошибка при обновлении"
+    "update_error": "Ошибка при обновлении",
+    "tray_quest_active": "Режим квестов ({count})...",
+    "quest_game_prompt": "Название игры для квеста:",
+    "quest_empty": "Нет активных игр в режиме квестов.",
+    "quest_status_stopped": "Статус: остановлено",
+    "quest_time_remaining": "⏱️ Осталось времени: {mins:02d}:{secs:02d}"
 }

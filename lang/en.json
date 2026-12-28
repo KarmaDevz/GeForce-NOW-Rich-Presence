@@ -191,5 +191,10 @@
     "update_list": "Update games database",
     "downloading": "Downloading...",
     "updated_success": "Database updated!",
-    "update_error": "Error updating"
+    "update_error": "Error updating",
+    "tray_quest_active": "Quest Mode ({count})...",
+    "quest_game_prompt": "Game name for Quest:",
+    "quest_empty": "No active games in Quest mode.",
+    "quest_status_stopped": "Status: Stopped",
+    "quest_time_remaining": "⏱️ Time remaining: {mins:02d}:{secs:02d}"
 }

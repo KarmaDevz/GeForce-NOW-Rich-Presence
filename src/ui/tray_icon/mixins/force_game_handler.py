@@ -5,7 +5,7 @@ import threading
 from typing import TYPE_CHECKING
 
 from PyQt5.QtWidgets import QDialog, QSystemTrayIcon, QApplication
-from src.core.utils import get_lang_from_registry, load_locale
+from src.core.utils import IS_WINDOWS, get_lang_from_registry, load_locale
 from ..dialogs import QuestListDialog, AskGameDialog, MatchSelectionDialog, ExecutableSelectionDialog
 
 try:
@@ -45,34 +45,15 @@ class ForceGameHandlerMixin(Base):
             dlg = QuestListDialog(self.pm)
             dlg.set_add_game_callback(self.process_quest_input)
             dlg.exec_()
-            
-        def on_update_list_opened():
-            dialog.set_updating(True)
-            self.showMessage("Info", TEXTS.get("downloading", "Descargando lista de juegos de Discord..."), QSystemTrayIcon.Information, 4000)
-            QApplication.processEvents()
 
-            def on_progress(cur, tot):
-                dialog.update_download_progress(cur, tot)
-                QApplication.processEvents()
-
-            self.pm.download_progress.connect(on_progress)
-            try:
-                apps = self.pm._fetch_discord_apps_cached(force_download=True)
-            finally:
-                try:
-                    self.pm.download_progress.disconnect(on_progress)
-                except Exception:
-                    pass
-
-            if apps:
-                dialog.set_update_result(True, len(apps))
-                self.showMessage("Info", f"Lista de juegos actualizada exitosamente ({len(apps)} apps).", QSystemTrayIcon.Information, 3000)
+        def on_update_finished(success, count):
+            if success:
+                self.showMessage("Info", f"Lista de juegos actualizada exitosamente ({count} apps).", QSystemTrayIcon.Information, 3000)
             else:
-                dialog.set_update_result(False)
                 self.showMessage("Error", "No se pudo actualizar la lista de juegos de Discord.", QSystemTrayIcon.Warning, 4000)
 
         dialog.quest_mode_requested.connect(on_quest_opened)
-        dialog.update_list_requested.connect(on_update_list_opened)
+        dialog.bind_discord_update(self.pm, on_finished=on_update_finished)
 
         if dialog.exec_() == QDialog.Accepted:
             game_name = dialog.get_game_name()
@@ -82,57 +63,43 @@ class ForceGameHandlerMixin(Base):
             # Normal force game
             self.process_force_game(game_name)
 
+    def _select_game_candidate(self, game_name: str, dialog_title: str, empty_message: str):
+        """Busca candidatos combinando catálogo local y Discord, y muestra la selección."""
+        options = self.pm.search_game_candidates(game_name, max_candidates=50)
+
+        best_score = options[0].get("score", 0) if options else 0
+        has_viable_quest_match = any(o.get("id") and o.get("exe") for o in options[:3])
+        if not options or best_score < 0.85 or not has_viable_quest_match:
+            status = self.pm.check_discord_cache_status()
+            if status["status"] in ("MISSING", "STALE") or status.get("source") != "discord" or status.get("hours", 0) > 24:
+                self.showMessage("Buscando...", f"Buscando datos actualizados en Discord para '{game_name}'...", QSystemTrayIcon.Information, 4000)
+                QApplication.processEvents()
+                if self.pm._fetch_discord_apps_cached(force_download=True):
+                    options = self.pm.search_game_candidates(game_name, max_candidates=50)
+
+        if not options:
+            self.showMessage("Info", empty_message, QSystemTrayIcon.Information, 3000)
+            return None
+
+        sel_dialog = MatchSelectionDialog(dialog_title, options)
+        if sel_dialog.exec_() == QDialog.Accepted and sel_dialog.selected_match:
+            return sel_dialog.selected_match
+        return None
+
     def process_quest_input(self, game_name):
         """
         Similar to process_force_game but for quests.
         Returns True if a game was successfully queued/started.
         """
-        # Reuse search logic
-        gm = self.pm.games_map or {}
-        local_candidates = [k for k in gm if game_name.lower() in k.lower()]
-        
-        options = []
-        if local_candidates:
-            for k in local_candidates:
-                score = 1.0 if k.lower() == game_name.lower() else 0.8
-                options.append({"name": k, "id": gm[k].get("client_id"), "exe": gm[k].get("executable_path"), "score": score})
-        
-        discord_options = self.pm._find_discord_matches(game_name, max_candidates=50)
-        for d_opt in discord_options:
-            if not any(o["name"].lower() == d_opt["name"].lower() for o in options):
-                options.append(d_opt)
-
-        options.sort(key=lambda x: x.get("score", 0), reverse=True)
-        options = options[:50]
-
-        best_score = options[0].get("score", 0) if options else 0
-        if not options or best_score < 0.85:
-            status = self.pm.check_discord_cache_status()
-            if status["status"] in ("MISSING", "STALE") or status.get("source") != "discord" or status.get("hours", 0) > 24:
-                self.showMessage("Buscando...", f"Buscando datos actualizados en Discord para '{game_name}'...", QSystemTrayIcon.Information, 4000)
-                QApplication.processEvents() 
-                apps = self.pm._fetch_discord_apps_cached(force_download=True)
-                
-                if apps:
-                    discord_options2 = self.pm._find_discord_matches(game_name, max_candidates=50)
-                    for d_opt in discord_options2:
-                        if not any(o["name"].lower() == d_opt["name"].lower() for o in options):
-                            options.append(d_opt)
-                
-                options.sort(key=lambda x: x.get("score", 0), reverse=True)
-                options = options[:50]
-        
-        if not options:
-            self.showMessage("Info", "Sin coincidencias encontradas.", QSystemTrayIcon.Information, 3000)
+        match = self._select_game_candidate(
+            game_name,
+            "Seleccionar Juego (Quest)",
+            "Sin coincidencias encontradas.",
+        )
+        if not match:
             return False
-
-        # Show selection dialog
-        sel_dialog = MatchSelectionDialog("Seleccionar Juego (Quest)", options)
-        if sel_dialog.exec_() == QDialog.Accepted and sel_dialog.selected_match:
-            match = sel_dialog.selected_match
-            self.apply_quest_game(match)
-            return True
-        return False
+        self.apply_quest_game(match)
+        return True
 
     def apply_quest_game(self, match):
         name = match["name"]
@@ -159,7 +126,7 @@ class ForceGameHandlerMixin(Base):
             local_entry = (self.pm.games_map or {}).get(name) or {}
             exe = local_entry.get("executable_path")
         if not exe:
-            exe = f"{name}.exe"
+            exe = f"{name}.exe" if IS_WINDOWS else name
         
         # Save cache with selected exe
         match_to_save = dict(match)
@@ -170,53 +137,12 @@ class ForceGameHandlerMixin(Base):
         self.pm.launch_quest_game(name, exe, app_id=app_id)
 
     def process_force_game(self, game_name):
-        gm = self.pm.games_map or {}
-        local_candidates = [k for k in gm if game_name.lower() in k.lower()]
-        
-        options = []
-        if local_candidates:
-            for k in local_candidates:
-                score = 1.0 if k.lower() == game_name.lower() else 0.8
-                options.append({"name": k, "id": gm[k].get("client_id"), "exe": gm[k].get("executable_path"), "score": score})
-        
-        # 1. Search in Discord (Local Cache First)
-        discord_options = self.pm._find_discord_matches(game_name, max_candidates=50)
-        for d_opt in discord_options:
-            if not any(o["name"].lower() == d_opt["name"].lower() for o in options):
-                options.append(d_opt)
-
-        options.sort(key=lambda x: x.get("score", 0), reverse=True)
-        options = options[:50]
-
-        # 2. If no matches or best match is low confidence, check Discord API
-        best_score = options[0].get("score", 0) if options else 0
-        if not options or best_score < 0.85:
-            status = self.pm.check_discord_cache_status()
-            if status["status"] in ("MISSING", "STALE") or status.get("source") != "discord" or status.get("hours", 0) > 24:
-                self.showMessage("Buscando...", f"Buscando datos actualizados en Discord para '{game_name}'...", QSystemTrayIcon.Information, 4000)
-                QApplication.processEvents() # Keep UI responsive (mostly)
-                
-                # Update cache
-                apps = self.pm._fetch_discord_apps_cached(force_download=True)
-                
-                # Search again
-                if apps:
-                    discord_options2 = self.pm._find_discord_matches(game_name, max_candidates=50)
-                    for d_opt in discord_options2:
-                        if not any(o["name"].lower() == d_opt["name"].lower() for o in options):
-                            options.append(d_opt)
-                
-                options.sort(key=lambda x: x.get("score", 0), reverse=True)
-                options = options[:50]
-
-        if not options:
-            self.showMessage("Info", "Sin coincidencias en JSON ni Discord (incluso tras actualizar).", QSystemTrayIcon.Information, 3000)
-            return
-
-        # Show selection dialog
-        sel_dialog = MatchSelectionDialog("Seleccionar juego", options)
-        if sel_dialog.exec_() == QDialog.Accepted and sel_dialog.selected_match:
-            match = sel_dialog.selected_match
+        match = self._select_game_candidate(
+            game_name,
+            "Seleccionar juego",
+            "Sin coincidencias en JSON ni Discord (incluso tras actualizar).",
+        )
+        if match:
             self.apply_force_game(match)
 
     def apply_force_game(self, match):
@@ -229,7 +155,7 @@ class ForceGameHandlerMixin(Base):
             local_entry = (self.pm.games_map or {}).get(name) or {}
             exe = local_entry.get("executable_path")
         if not exe:
-            exe = f"{name}.exe"
+            exe = f"{name}.exe" if IS_WINDOWS else name
         
         # PERSISTENCE: Save the match to games_config_merged.json
         self.pm._apply_discord_match(name, match)

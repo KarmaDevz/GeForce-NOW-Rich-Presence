@@ -111,6 +111,20 @@ jobs:
           echo "MACOS_CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
           echo "enabled=true" >> "$GITHUB_OUTPUT"
 
+      - name: Build dummy runner (macOS/Linux)
+        if: runner.os != 'Windows'
+        env:
+          MACOS_TARGET_ARCH: ${{ matrix.macos_target_arch }}
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            gcc -O2 -s tools/dumb_linux.c -o tools/dumb
+            chmod +x tools/dumb
+          elif [[ "$RUNNER_OS" == "macOS" ]]; then
+            clang -arch "$MACOS_TARGET_ARCH" -fobjc-arc -O2 -framework Cocoa tools/dumb_macos.m -o tools/dumb
+            chmod +x tools/dumb
+          fi
+
       - name: Build executable
         env:
           MACOS_TARGET_ARCH: ${{ matrix.macos_target_arch }}

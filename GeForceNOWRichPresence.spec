@@ -12,14 +12,17 @@ data_files = [
     ('config/discord_apps_cache.json', 'config'),
     ('assets', 'assets'),
 ]
+binary_files = []
 if is_windows:
     data_files.append(('tools/dumb.exe', 'tools'))
+elif os.path.exists('tools/dumb'):
+    binary_files.append(('tools/dumb', 'tools'))
 
 
 a = Analysis(
     ['src/GeForceNOWRichPresence.py'],
     pathex=[SPECPATH],
-    binaries=[],
+    binaries=binary_files,
     datas=data_files,
     hiddenimports=['PyQt5.QtCore', 'PyQt5.QtGui', 'PyQt5.QtWidgets', 'PyQt5.QtSvg'],
     hookspath=[],
