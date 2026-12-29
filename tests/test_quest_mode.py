@@ -167,6 +167,31 @@ class QuestModeTests(unittest.TestCase):
             self.assertIsNone(proc1.poll())
             self.assertIsNone(proc2.poll())
 
+            if os.name == "nt":
+                import ctypes
+                import ctypes.wintypes
+
+                user32 = ctypes.windll.user32
+                found_unowned = []
+                deadline = time.time() + 3.0
+                enum_proc_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+
+                def check_hwnd(hwnd, _lp):
+                    pid = ctypes.wintypes.DWORD()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    if pid.value == proc1.pid and user32.IsWindowVisible(hwnd) and user32.GetWindow(hwnd, 4) == 0:
+                        buf = ctypes.create_unicode_buffer(256)
+                        user32.GetWindowTextW(hwnd, buf, 256)
+                        found_unowned.append(buf.value)
+                    return True
+
+                cb = enum_proc_type(check_hwnd)
+                while time.time() < deadline and not found_unowned:
+                    user32.EnumWindows(cb, 0)
+                    if not found_unowned:
+                        time.sleep(0.1)
+                self.assertIn("Aimlabs", found_unowned)
+
             self.pm.rpc = None
             self.pm.close_fake_executable = Mock()
             self.pm.close()
@@ -175,6 +200,50 @@ class QuestModeTests(unittest.TestCase):
             self.pm.close_fake_executable.assert_called_once_with()
             self.assertIsNotNone(proc1.poll())
             self.assertIsNotNone(proc2.poll())
+            self.assertFalse(exec_path1.exists())
+
+    def test_cleanup_temp_dummy_files_preserves_active_and_recent_files(self):
+        quest_temp = self.tmp_dir / "cleanup_root"
+        fake_dir = quest_temp / "discord_fake_game" / "old_sub"
+        quests_dir = quest_temp / "discord_quests" / "12345"
+        fake_dir.mkdir(parents=True)
+        quests_dir.mkdir(parents=True)
+
+        old_file = fake_dir / "stale.exe"
+        recent_file = quest_temp / "discord_fake_game" / "recent.exe"
+        active_file = quests_dir / "active.exe"
+        for f in (old_file, recent_file, active_file):
+            f.write_bytes(b"dummy")
+
+        old_ts = time.time() - 3600
+        os.utime(old_file, (old_ts, old_ts))
+
+        self.pm.active_quests = {
+            "active_q": {
+                "name": "Active",
+                "exec_path": active_file,
+                "start_time": time.time(),
+                "finished": False,
+            }
+        }
+        with patch.object(presence_manager.tempfile, "gettempdir", return_value=str(quest_temp)):
+            removed = self.pm.cleanup_temp_dummy_files(max_age_seconds=1800)
+
+        self.assertEqual(removed, 1)
+        self.assertFalse(old_file.exists())
+        self.assertFalse(fake_dir.exists())
+        self.assertTrue(recent_file.exists())
+        self.assertTrue(active_file.exists())
+
+        self.pm.find_active_game = Mock(return_value=None)
+        self.pm.update_presence = Mock()
+        self.pm._last_temp_cleanup_ts = time.time() - (self.pm.TEMP_CLEANUP_INTERVAL + 10)
+        with patch.object(presence_manager.tempfile, "gettempdir", return_value=str(quest_temp)):
+            self.pm.check_presence()
+            self.assertTrue(active_file.exists())
+            self.pm.cleanup_temp_dummy_files(max_age_seconds=0)
+        self.assertFalse(recent_file.exists())
+        self.assertTrue(active_file.exists())
 
     def test_check_quests_auto_stops_on_timeout_and_external_exit(self):
         self.pm.stop_quest_game = Mock()

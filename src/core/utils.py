@@ -304,11 +304,9 @@ def safe_json_load(path: Path) -> Optional[Dict]:
 
 def save_cookie_to_env(cookie_value: str, env_path: Path):
     try:
-        if env_path.exists():
-            set_key(str(env_path), "STEAM_COOKIE", cookie_value)
-            logger.info("💾 Cookie guardada en .env correctamente.")
-        else:
-            logger.warning("⚠️ No se encontró el archivo .env para guardar la cookie.")
+        target_path = ensure_env_file(env_path)
+        set_key(str(target_path), "STEAM_COOKIE", cookie_value)
+        logger.info("💾 Cookie guardada en .env correctamente.")
     except Exception as e:
         logger.error(f"❌ Error guardando cookie en .env: {e}")
 

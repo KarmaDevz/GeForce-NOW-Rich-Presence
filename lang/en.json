@@ -144,7 +144,12 @@
     "discord_not_found_msg": "Discord not found at the default location.",
     "cookie_manual_title": "Steam Cookie Configuration",
     "cookie_manual_prompt": "Enter your 'steamLoginSecure' cookie value:",
-    "cookie_manual_label": "Paste your 'steamLoginSecure' value (see instrucciones.md):",
+    "cookie_manual_label": "Paste your 'steamLoginSecure' value from steamcommunity.com:",
+    "cookie_view_instructions": "📖 View instructions",
+    "cookie_guide_title": "Steam Cookie Instructions",
+    "cookie_open_github": "Open on GitHub",
+    "cookie_placeholder": "76561198xxxxxxxx%7C%7CeyAidG9rZW4i...",
+    "cookie_guide_missing": "STEAM_COOKIE.md was not found locally. You can open the guide on GitHub.",
     "cookie_invalid_msg": "The cookie entered is invalid or expired. Please check it and try again.",
     "cookie_removed": "Steam cookie removed from configuration.",
     "dont_show_again": "Don't show again",
@@ -196,5 +201,7 @@
     "quest_game_prompt": "Game name for Quest:",
     "quest_empty": "No active games in Quest mode.",
     "quest_status_stopped": "Status: Stopped",
-    "quest_time_remaining": "⏱️ Time remaining: {mins:02d}:{secs:02d}"
+    "quest_time_remaining": "⏱️ Time remaining: {mins:02d}:{secs:02d}",
+    "copy_logs": "Copy Logs",
+    "close": "Close"
 }

@@ -78,6 +78,7 @@ class PresenceManager(QObject):
         self.fake_proc = None
         self.fake_exec_path = None
         self.last_log_message = None
+        self._last_logged_rpc_payload = None
         self.rpc = None
         self._connected_client_id = None
         self._is_connecting = False
@@ -95,6 +96,7 @@ class PresenceManager(QObject):
 
         self._force_stop_time = 0
         self.current_game_start_time = None
+        self._last_temp_cleanup_ts = time.time()
         
         self.cleanup_all_fake_processes() # Clean startup
 
@@ -158,11 +160,150 @@ class PresenceManager(QObject):
         else:
             logger.info("✅ No se encontraron procesos residuales.")
 
-    def update_cookie(self, new_cookie: str):
+        self.cleanup_temp_dummy_files(max_age_seconds=0)
+
+    TEMP_CLEANUP_INTERVAL = 1800  # 30 minutos
+
+    def _get_protected_temp_paths(self) -> set:
+        """Devuelve rutas activas dentro de discord_fake_game y discord_quests que no deben borrarse."""
+        protected = set()
+
+        def add_path(p):
+            if not p:
+                return
+            try:
+                path_obj = Path(p).resolve()
+            except Exception:
+                path_obj = Path(p)
+            protected.add(str(path_obj).lower().rstrip("\\/"))
+            if IS_MACOS:
+                for parent in path_obj.parents:
+                    if parent.name.lower().endswith(".app"):
+                        protected.add(str(parent).lower().rstrip("\\/"))
+                        break
+
+        if self.fake_exec_path and (IS_MACOS or (self.fake_proc and self.fake_proc.poll() is None)):
+            add_path(self.fake_exec_path)
+
+        for data in self.active_quests.values():
+            if not data.get("finished"):
+                add_path(data.get("exec_path"))
+
+        temp_roots = [
+            str((Path(tempfile.gettempdir()) / "discord_fake_game").resolve()).lower(),
+            str((Path(tempfile.gettempdir()) / "discord_quests").resolve()).lower(),
+        ]
+        try:
+            for proc in psutil.process_iter(['exe', 'cmdline']):
+                try:
+                    p_exe = proc.info.get('exe') or ""
+                    p_cmd = proc.info.get('cmdline') or []
+                    for candidate in [p_exe, *p_cmd]:
+                        if not candidate:
+                            continue
+                        cand_low = candidate.lower()
+                        if any(root in cand_low for root in temp_roots):
+                            add_path(candidate)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+        except Exception:
+            pass
+
+        return protected
+
+    @staticmethod
+    def _is_path_protected(path: Path, protected_paths: set) -> bool:
+        try:
+            norm = str(path.resolve()).lower().rstrip("\\/")
+        except Exception:
+            norm = str(path).lower().rstrip("\\/")
+        for p in protected_paths:
+            if (
+                norm == p
+                or norm.startswith(p + os.sep)
+                or norm.startswith(p + "/")
+                or p.startswith(norm + os.sep)
+                or p.startswith(norm + "/")
+            ):
+                return True
+        return False
+
+    def _remove_dummy_target(self, exec_path: Optional[Path], stop_dir_name: str):
+        if not exec_path:
+            return
+        target = Path(exec_path)
+        protected = self._get_protected_temp_paths()
+        if self._is_path_protected(target, protected):
+            return
+        try:
+            if target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+            elif target.exists():
+                target.unlink()
+        except OSError:
+            return
+
+        stop_root = Path(tempfile.gettempdir()) / stop_dir_name
+        parent = target.parent
+        while parent != stop_root and stop_root in parent.parents:
+            if self._is_path_protected(parent, protected):
+                break
+            try:
+                if not any(parent.iterdir()):
+                    parent.rmdir()
+                    parent = parent.parent
+                else:
+                    break
+            except OSError:
+                break
+
+    def cleanup_temp_dummy_files(self, max_age_seconds: Optional[float] = 0) -> int:
+        """
+        Elimina ejecutables y carpetas temporales inactivos en discord_fake_game y discord_quests.
+        Si max_age_seconds > 0, conserva archivos modificados recientemente.
+        """
+        protected = self._get_protected_temp_paths()
+        now = time.time()
+        removed = 0
+        base_tmp = Path(tempfile.gettempdir())
+
+        for folder_name in ("discord_fake_game", "discord_quests"):
+            root = base_tmp / folder_name
+            if not root.exists():
+                continue
+
+            for dirpath, _dirnames, filenames in os.walk(str(root), topdown=False):
+                current_dir = Path(dirpath)
+                for fname in filenames:
+                    fpath = current_dir / fname
+                    if self._is_path_protected(fpath, protected):
+                        continue
+                    try:
+                        if max_age_seconds and (now - fpath.stat().st_mtime) < max_age_seconds:
+                            continue
+                        fpath.unlink()
+                        removed += 1
+                    except OSError:
+                        continue
+
+                if current_dir != root and not self._is_path_protected(current_dir, protected):
+                    try:
+                        if not any(current_dir.iterdir()):
+                            current_dir.rmdir()
+                    except OSError:
+                        pass
+
+        if removed > 0:
+            logger.info(f"🧹 Limpieza periódica: {removed} archivo(s) temporal(es) eliminado(s).")
+        return removed
+
+    def update_cookie(self, new_cookie: Optional[str]):
+        self.cookie_manager.env_cookie = new_cookie or None
+        self.scraper.set_cookie(new_cookie)
         if new_cookie:
-            self.cookie_manager.env_cookie = new_cookie
-            self.scraper.set_cookie(new_cookie)
             logger.info("🍪 Cookie actualizada en PresenceManager y Scraper.")
+        else:
+            logger.info("🧹 Cookie eliminada en PresenceManager y Scraper.")
         
     def start_monitoring(self):
         logger.info("🟢 Iniciando monitor de presencia...")
@@ -371,6 +512,7 @@ class PresenceManager(QObject):
                     try:
                         self.rpc.connect()
                         self._connected_client_id = client_id
+                        self._last_logged_rpc_payload = None
                         logger.info(f"✅ Conectado a Discord RPC con client_id={client_id}")
                         self._is_connecting = False
                         target_game = getattr(self, "forced_game", None) or getattr(self, "last_game", None)
@@ -409,6 +551,7 @@ class PresenceManager(QObject):
             self._last_forced_game = self.forced_game.copy()
             self.forced_game = None
             self.last_game = None
+            self._last_logged_rpc_payload = None
             
             logger.debug("🧹close_fake_executable desde stop_force_game")
             self.close_fake_executable()
@@ -433,6 +576,7 @@ class PresenceManager(QObject):
                 self.rpc.close()
                 self.rpc = None
                 self._connected_client_id = None
+                self._last_logged_rpc_payload = None
                 logger.info("📴 RPC desconectado temporalmente (modo forzar juego activo).")
         except Exception as e:
             logger.debug(f"Error al desconectar RPC temporalmente: {e}")
@@ -500,8 +644,10 @@ class PresenceManager(QObject):
         except Exception as e:
             logger.error(f"❌ Error cerrando ejecutable falso: {e}")
         finally:
+            old_exec_path = self.fake_exec_path
             self.fake_proc = None
             self.fake_exec_path = None
+            self._remove_dummy_target(old_exec_path, "discord_fake_game")
 
     def _prepare_macos_app_bundle(self, app_bundle_path: Path, display_name: str, dumb_path: Path) -> bool:
         """
@@ -733,6 +879,8 @@ class PresenceManager(QObject):
             else:
                 del self.active_quests[game_id]
                 logger.info(f"🗑️ Quest eliminada de la lista: {name}")
+
+            self._remove_dummy_target(exec_path, "discord_quests")
 
     def check_quests(self):
         """Called periodically to check timers and remove finished processes."""
@@ -1494,6 +1642,11 @@ class PresenceManager(QObject):
     def check_presence(self):
         try:
             self.check_quests() # Check optional quests
+
+            now = time.time()
+            if now - getattr(self, "_last_temp_cleanup_ts", 0) >= self.TEMP_CLEANUP_INTERVAL:
+                self._last_temp_cleanup_ts = now
+                self.cleanup_temp_dummy_files(max_age_seconds=self.TEMP_CLEANUP_INTERVAL)
             
             # Check if connection has returned when offline
             if not getattr(self, "is_online", True):
@@ -1800,6 +1953,7 @@ class PresenceManager(QObject):
                     pass
                 self.last_game = None
                 self.current_game_start_time = None
+                self._last_logged_rpc_payload = None
             self.emit_presence_status()
             return
 
@@ -1948,7 +2102,17 @@ class PresenceManager(QObject):
             if self.rpc and not getattr(self, "_is_connecting", False) and getattr(self, "_connected_client_id", None) == client_id:
                 clean_payload = {k: v for k, v in presence_data.items() if v}
                 self.rpc.update(**clean_payload)
-                logger.debug(f"✨ Presencia enviada a Discord RPC: {current_game.get('name')}")
+                rpc_log_key = (
+                    client_id,
+                    tuple(sorted(
+                        (k, tuple(v) if isinstance(v, list) else v)
+                        for k, v in clean_payload.items()
+                        if k != "buttons"
+                    )),
+                )
+                if rpc_log_key != getattr(self, "_last_logged_rpc_payload", None):
+                    self._last_logged_rpc_payload = rpc_log_key
+                    logger.debug(f"✨ Presencia enviada a Discord RPC: {current_game.get('name')}")
         except Exception as e:
             msg = str(e).lower()
             logger.error(f"❌ Error actualizando Presence: {e}")
@@ -2049,6 +2213,7 @@ class PresenceManager(QObject):
 
         logger.debug("🧹close_fake_executable desde close")
         self.close_fake_executable()
+        self.cleanup_temp_dummy_files(max_age_seconds=0)
 
         if self.rpc:
             try:
@@ -2060,4 +2225,5 @@ class PresenceManager(QObject):
             except Exception:
                 pass
         self.last_game = None
+        self._last_logged_rpc_payload = None
         self.emit_presence_status()

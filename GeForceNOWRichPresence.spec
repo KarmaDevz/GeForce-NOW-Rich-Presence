@@ -11,6 +11,7 @@ data_files = [
     ('config/games_config_merged.json', 'config'),
     ('config/discord_apps_cache.json', 'config'),
     ('assets', 'assets'),
+    ('STEAM_COOKIE.md', '.'),
 ]
 binary_files = []
 if is_windows:

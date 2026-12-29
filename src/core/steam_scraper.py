@@ -25,11 +25,15 @@ class SteamScraper:
         self._last_presence = None
         self._last_group_size = None
         
-    def set_cookie(self, steam_cookie: str):
+    def set_cookie(self, steam_cookie: Optional[str]):
         if steam_cookie:
             self.session.cookies.set('steamLoginSecure', steam_cookie, domain='steamcommunity.com')
             self._steam_expired_warned = False
             logger.info("🍪 Cookie de Steam actualizada en el Scraper.")
+        else:
+            self.session.cookies.clear()
+            self._steam_expired_warned = False
+            logger.info("🧹 Cookie de Steam eliminada del Scraper.")
 
 
     def get_rich_presence(self) -> Tuple[Optional[str], Optional[int]]:

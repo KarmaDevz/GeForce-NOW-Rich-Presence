@@ -144,7 +144,12 @@
     "discord_not_found_msg": "Discord не найден в папке по умолчанию.",
     "cookie_manual_title": "Настройка cookie Steam",
     "cookie_manual_prompt": "Введите значение cookie 'steamLoginSecure':",
-    "cookie_manual_label": "Вставьте значение 'steamLoginSecure' (см. instrucciones.md):",
+    "cookie_manual_label": "Вставьте значение 'steamLoginSecure' с steamcommunity.com:",
+    "cookie_view_instructions": "📖 Открыть инструкцию",
+    "cookie_guide_title": "Инструкция по cookie Steam",
+    "cookie_open_github": "Открыть на GitHub",
+    "cookie_placeholder": "76561198xxxxxxxx%7C%7CeyAidG9rZW4i...",
+    "cookie_guide_missing": "Файл STEAM_COOKIE.md не найден локально. Вы можете открыть руководство на GitHub.",
     "cookie_invalid_msg": "Введенный cookie-файл недействителен или его срок действия истек. Проверьте его и повторите попытку.",
     "cookie_removed": "Cookie-файл Steam удален из настроек.",
     "dont_show_again": "Больше не показывать",
@@ -196,5 +201,7 @@
     "quest_game_prompt": "Название игры для квеста:",
     "quest_empty": "Нет активных игр в режиме квестов.",
     "quest_status_stopped": "Статус: остановлено",
-    "quest_time_remaining": "⏱️ Осталось времени: {mins:02d}:{secs:02d}"
+    "quest_time_remaining": "⏱️ Осталось времени: {mins:02d}:{secs:02d}",
+    "copy_logs": "Копировать логи",
+    "close": "Закрыть"
 }

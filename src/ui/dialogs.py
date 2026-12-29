@@ -1,12 +1,14 @@
-from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, 
-                             QListWidget, QHBoxLayout, QWidget, QPlainTextEdit, QFileDialog)
+from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton,
+                             QListWidget, QHBoxLayout, QWidget, QPlainTextEdit, QFileDialog,
+                             QApplication, QTextBrowser)
 from PyQt5.QtGui import QIcon, QSyntaxHighlighter, QTextCharFormat, QColor, QFont, QTextCursor
-from PyQt5.QtCore import Qt, QSize, QRegExp
-from src.core.utils import ASSETS_DIR, LOG_FILE
+from PyQt5.QtCore import Qt, QSize, QRegExp, QTimer
+from src.core.utils import BASE_DIR, ASSETS_DIR, LOG_FILE
 from src.core.utils import get_lang_from_registry, load_locale
 from src.version import VERSION
 import os
 import logging
+import webbrowser
 
 try:
     LANG = get_lang_from_registry()
@@ -287,29 +289,33 @@ class GamingInputDialog(QDialog):
 
 
 class GamingTextInputDialog(QDialog):
-    def __init__(self, title, label_text, default_value="", parent=None):
+    def __init__(self, title, label_text, default_value="", parent=None, texts=None):
         super().__init__(parent)
+        self.texts = texts if texts is not None else TEXTS
         self.setWindowTitle(title)
         self.setWindowIcon(QIcon(str(ASSETS_DIR / "geforce.ico")))
         self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
         self.setStyleSheet(GAMING_STYLESHEET)
+        self.setMinimumWidth(460)
         
         layout = QVBoxLayout()
         layout.setContentsMargins(25, 25, 25, 20)
         layout.setSpacing(15)
         
         lbl = QLabel(label_text)
+        lbl.setWordWrap(True)
         lbl.setAlignment(Qt.AlignCenter)
         layout.addWidget(lbl)
         
         self.entry = QLineEdit()
         self.entry.setText(default_value)
+        self.entry.setClearButtonEnabled(True)
         layout.addWidget(self.entry)
         
         btn_layout = QHBoxLayout()
-        self.ok_btn = QPushButton("OK")
+        self.ok_btn = QPushButton(self.texts.get("ok", "OK"))
         self.ok_btn.clicked.connect(self.accept)
-        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn = QPushButton(self.texts.get("cancel", "Cancel"))
         self.cancel_btn.setObjectName("secondary")
         self.cancel_btn.clicked.connect(self.reject)
         
@@ -318,14 +324,162 @@ class GamingTextInputDialog(QDialog):
         layout.addLayout(btn_layout)
         
         self.setLayout(layout)
-        self.setFixedSize(350, 180)
+        self.adjustSize()
 
     @staticmethod
-    def get_text(parent, title, label, default_value=""):
-        dlg = GamingTextInputDialog(title, label, default_value, parent)
+    def get_text(parent, title, label, default_value="", texts=None):
+        dlg = GamingTextInputDialog(title, label, default_value, parent, texts=texts)
         if dlg.exec_() == QDialog.Accepted:
             return dlg.entry.text().strip(), True
         return default_value, False
+
+
+class SteamCookieGuideDialog(QDialog):
+    GITHUB_GUIDE_URL = "https://github.com/KarmaDevz/GeForce-NOW-Rich-Presence/blob/master/STEAM_COOKIE.md"
+
+    def __init__(self, texts=None, parent=None):
+        super().__init__(parent)
+        self.texts = texts if texts is not None else TEXTS
+        self.setWindowTitle(self.texts.get("cookie_guide_title", "Instrucciones de Cookie de Steam"))
+        self.setWindowIcon(QIcon(str(ASSETS_DIR / "geforce.ico")))
+        self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
+        self.setStyleSheet(GAMING_STYLESHEET)
+        self.setMinimumSize(680, 520)
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(20, 20, 20, 15)
+        layout.setSpacing(12)
+
+        self.browser = QTextBrowser()
+        self.browser.setOpenExternalLinks(True)
+        self.browser.setSearchPaths([str(BASE_DIR), str(ASSETS_DIR)])
+        self.browser.setStyleSheet("""
+            QTextBrowser {
+                background-color: #131416;
+                border: 1px solid #1f2428;
+                border-radius: 8px;
+                color: #e0e0e0;
+                padding: 12px;
+                font-size: 13px;
+            }
+        """)
+
+        guide_path = BASE_DIR / "STEAM_COOKIE.md"
+        if not guide_path.is_file():
+            guide_path = BASE_DIR / "instrucciones.md"
+
+        if guide_path.is_file():
+            import re
+            content = guide_path.read_text(encoding="utf-8", errors="ignore")
+
+            def replace_missing_image(match):
+                alt_text, rel_path = match.group(1), match.group(2).strip()
+                if (BASE_DIR / rel_path).is_file():
+                    return match.group(0)
+                return f"*{alt_text} (`{rel_path}`)*"
+
+            content = re.sub(r'!\[([^\]]*)\]\(([^)]+)\)', replace_missing_image, content)
+            if hasattr(self.browser, "setMarkdown"):
+                self.browser.setMarkdown(content)
+            else:
+                self.browser.setPlainText(content)
+        else:
+            self.browser.setPlainText(
+                self.texts.get(
+                    "cookie_guide_missing",
+                    "No se encontró STEAM_COOKIE.md localmente. Puedes abrir la guía en GitHub."
+                )
+            )
+
+        layout.addWidget(self.browser)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.setSpacing(10)
+
+        self.github_btn = QPushButton(self.texts.get("cookie_open_github", "Abrir en GitHub"))
+        self.github_btn.setObjectName("secondary")
+        self.github_btn.clicked.connect(lambda: webbrowser.open(self.GITHUB_GUIDE_URL))
+
+        self.close_btn = QPushButton(self.texts.get("close", "Cerrar"))
+        self.close_btn.clicked.connect(self.accept)
+
+        btn_layout.addWidget(self.github_btn)
+        btn_layout.addStretch()
+        btn_layout.addWidget(self.close_btn)
+        layout.addLayout(btn_layout)
+
+        self.setLayout(layout)
+
+
+class SteamCookieDialog(QDialog):
+    def __init__(self, current_cookie="", texts=None, parent=None):
+        super().__init__(parent)
+        self.texts = texts if texts is not None else TEXTS
+        self.setWindowTitle(self.texts.get("cookie_manual_title", "Configuración de Cookie de Steam"))
+        self.setWindowIcon(QIcon(str(ASSETS_DIR / "geforce.ico")))
+        self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
+        self.setStyleSheet(GAMING_STYLESHEET)
+        self.setMinimumWidth(480)
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(24, 24, 24, 18)
+        layout.setSpacing(14)
+
+        self.lbl = QLabel(
+            self.texts.get(
+                "cookie_manual_label",
+                "Pega el valor de tu cookie 'steamLoginSecure' de steamcommunity.com (opcional):"
+            )
+        )
+        self.lbl.setWordWrap(True)
+        self.lbl.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.lbl)
+
+        self.entry = QLineEdit()
+        self.entry.setText(current_cookie or "")
+        self.entry.setPlaceholderText(
+            self.texts.get("cookie_placeholder", "76561198xxxxxxxx%7C%7CeyAidG9rZW4i...")
+        )
+        self.entry.setClearButtonEnabled(True)
+        self.entry.returnPressed.connect(self.accept)
+        layout.addWidget(self.entry)
+
+        self.help_btn = QPushButton(
+            self.texts.get("cookie_view_instructions", "📖 Ver instrucciones")
+        )
+        self.help_btn.setObjectName("secondary")
+        self.help_btn.setAutoDefault(False)
+        self.help_btn.clicked.connect(self.open_instructions)
+        layout.addWidget(self.help_btn)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.setSpacing(12)
+        self.ok_btn = QPushButton(self.texts.get("ok", "OK"))
+        self.ok_btn.setDefault(True)
+        self.ok_btn.clicked.connect(self.accept)
+
+        self.cancel_btn = QPushButton(self.texts.get("cancel", "Cancelar"))
+        self.cancel_btn.setObjectName("secondary")
+        self.cancel_btn.clicked.connect(self.reject)
+
+        btn_layout.addWidget(self.ok_btn)
+        btn_layout.addWidget(self.cancel_btn)
+        layout.addLayout(btn_layout)
+
+        self.setLayout(layout)
+        self.adjustSize()
+
+    def open_instructions(self):
+        dlg = SteamCookieGuideDialog(texts=self.texts, parent=self)
+        dlg.exec_()
+
+    def get_cookie_value(self) -> str:
+        raw = self.entry.text().strip()
+        if raw.lower().startswith("steamloginsecure="):
+            raw = raw.split("=", 1)[1].strip()
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+            raw = raw[1:-1].strip()
+        return raw
 
 
 # ---- SYNTAX HIGHLIGHTER & LOG VIEWER ----
@@ -371,6 +525,7 @@ class GamingLogViewerDialog(QDialog):
     def __init__(self, texts=None, parent=None):
         super().__init__(parent)
         self.texts = texts if texts is not None else TEXTS
+        self._closed = False
         self.setWindowTitle(self.texts.get("log_viewer_title", "Visor de Registros (Logs)"))
         self.setWindowIcon(QIcon(str(ASSETS_DIR / "geforce.ico")))
         self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
@@ -408,6 +563,15 @@ class GamingLogViewerDialog(QDialog):
         
         self.refresh_btn = QPushButton(self.texts.get("refresh", "Refresh"))
         self.refresh_btn.clicked.connect(self.load_logs)
+
+        self.copy_btn_text = self.texts.get("copy_logs", "Copiar Logs")
+        self.copy_btn = QPushButton(self.copy_btn_text)
+        self.copy_btn.setObjectName("secondary")
+        copy_icon_path = ASSETS_DIR / "iconos" / "copy.svg"
+        if copy_icon_path.exists():
+            self.copy_btn.setIcon(QIcon(str(copy_icon_path)))
+            self.copy_btn.setIconSize(QSize(16, 16))
+        self.copy_btn.clicked.connect(self.on_copy)
         
         self.export_btn = QPushButton(self.texts.get("export", "Export Logs"))
         self.export_btn.setObjectName("secondary")
@@ -418,6 +582,7 @@ class GamingLogViewerDialog(QDialog):
         self.close_btn.clicked.connect(self.accept)
         
         btn_layout.addWidget(self.refresh_btn)
+        btn_layout.addWidget(self.copy_btn)
         btn_layout.addWidget(self.export_btn)
         btn_layout.addStretch()
         btn_layout.addWidget(self.close_btn)
@@ -427,6 +592,22 @@ class GamingLogViewerDialog(QDialog):
         
         # Initial load
         self.load_logs()
+
+    def done(self, result):
+        self._closed = True
+        super().done(result)
+
+    def _reset_copy_btn(self):
+        if not self._closed:
+            self.copy_btn.setText(self.copy_btn_text)
+            self.copy_btn.setEnabled(True)
+
+    def on_copy(self):
+        QApplication.clipboard().setText(self.log_text_edit.toPlainText())
+        copied_text = self.texts.get("copied", "Copied!")
+        self.copy_btn.setText(f"✓ {copied_text}")
+        self.copy_btn.setEnabled(False)
+        QTimer.singleShot(2000, self._reset_copy_btn)
 
     def load_logs(self):
         log_content = ""

@@ -144,7 +144,12 @@
     "discord_not_found_msg": "Discord no se encuentra en la ruta por defecto.",
     "cookie_manual_title": "Configuración de Cookie de Steam",
     "cookie_manual_prompt": "Introduce el valor de la cookie 'steamLoginSecure':",
-    "cookie_manual_label": "Pega el valor de 'steamLoginSecure' (ver instrucciones.md):",
+    "cookie_manual_label": "Pega el valor de 'steamLoginSecure' de steamcommunity.com:",
+    "cookie_view_instructions": "📖 Ver instrucciones",
+    "cookie_guide_title": "Instrucciones de Cookie de Steam",
+    "cookie_open_github": "Abrir en GitHub",
+    "cookie_placeholder": "76561198xxxxxxxx%7C%7CeyAidG9rZW4i...",
+    "cookie_guide_missing": "No se encontró STEAM_COOKIE.md localmente. Puedes abrir la guía en GitHub.",
     "cookie_invalid_msg": "La cookie introducida es inválida o ha expirado. Por favor, compruébala e inténtalo de nuevo.",
     "cookie_removed": "Cookie de Steam eliminada de la configuración.",
     "dont_show_again": "No mostrar de nuevo",
@@ -196,5 +201,7 @@
     "quest_game_prompt": "Nombre del juego para Quest:",
     "quest_empty": "No hay juegos activos en modo Quest.",
     "quest_status_stopped": "Estado: Detenido",
-    "quest_time_remaining": "⏱️ Tiempo restante: {mins:02d}:{secs:02d}"
+    "quest_time_remaining": "⏱️ Tiempo restante: {mins:02d}:{secs:02d}",
+    "copy_logs": "Copiar Logs",
+    "close": "Cerrar"
 }
